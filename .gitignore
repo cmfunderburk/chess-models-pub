@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Datasets, model weights, benchmarks, arena outputs, and release staging stay out of git
+# (data/books/ IS committed for reproducible arena evaluation)
+/data/datasets/
+/data/models/
+/data/benchmarks/
+/data/dagger/
+/runs/
+/release-assets/
+*.pgn
+*.pth
+*.pt
+*.npz
+*.zst
