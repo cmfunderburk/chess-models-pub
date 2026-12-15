@@ -8,7 +8,7 @@ So I kept exploring, and here we are. What started as a quick one-off machine le
 
 The repo has only a few headline models -- looped transformers, and their similarly-sized unlooped counterparts for comparison. Others were created along the way -- each an experiment in how various approaches impact final capabilities. Since they exist anyway and may be of interest in their own right, it seems natural to include some them and some discussion of them. Thus, you'll see them mentioned throughout the documents, and can find them in the repo -- for the most part, they're *tiny* models, so they're not wasting much space!
 
-# FROM HERE ON OUT, ASSUME THE WRITING IS LLM GENERATED UNLESS EXPLICITLY NOTED BY A MARKDOWN ALERT
+### FROM HERE ON OUT, ASSUME THE WRITING IS LLM GENERATED UNLESS EXPLICITLY NOTED BY A MARKDOWN ALERT
 
 > [!NOTE]
 > Like this.
