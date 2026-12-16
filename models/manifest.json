@@ -2,7 +2,7 @@
   "schema_version": 1,
   "checkpoint_format": "chess-platform/transformer/1",
   "release_tag": "v0.1.0",
-  "github_repo": "",
+  "github_repo": "cmfunderburk/chess-models-pub",
   "huggingface_repo": "",
   "rating_scale": {
     "anchor": "stockfish:skill=8",
@@ -90,7 +90,7 @@
         "cpu_ms_per_move": 15.2
       },
       "urls": {
-        "github_release": null,
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.1.0/lp-8x4r.pt",
         "huggingface": null
       }
     },
@@ -140,7 +140,7 @@
         "cpu_ms_per_move": 10.6
       },
       "urls": {
-        "github_release": null,
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.1.0/lp-8x3.pt",
         "huggingface": null
       }
     },
@@ -190,7 +190,7 @@
         "cpu_ms_per_move": null
       },
       "urls": {
-        "github_release": null,
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.1.0/lp-8x2.pt",
         "huggingface": null
       }
     },
@@ -240,7 +240,7 @@
         "cpu_ms_per_move": 3.9
       },
       "urls": {
-        "github_release": null,
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.1.0/ab-8h-muon.pt",
         "huggingface": null
       }
     },
@@ -290,7 +290,7 @@
         "cpu_ms_per_move": 5.8
       },
       "urls": {
-        "github_release": null,
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.1.0/sz-2m.pt",
         "huggingface": null
       }
     },
@@ -340,7 +340,7 @@
         "cpu_ms_per_move": 9.1
       },
       "urls": {
-        "github_release": null,
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.1.0/sz-3.5m.pt",
         "huggingface": null
       }
     },
@@ -391,7 +391,7 @@
         "cpu_ms_per_move": 19.5
       },
       "urls": {
-        "github_release": null,
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.1.0/tx-9m-teacher-c2.pt",
         "huggingface": null
       }
     },
@@ -441,7 +441,7 @@
         "cpu_ms_per_move": 3.9
       },
       "urls": {
-        "github_release": null,
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.1.0/tx-1m-deep-8h.pt",
         "huggingface": null
       }
     },
@@ -491,24 +491,107 @@
         "cpu_ms_per_move": 3.9
       },
       "urls": {
-        "github_release": null,
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.1.0/tx-1m-deep-8h-muon.pt",
         "huggingface": null
       }
     },
     {
-      "id": "sub1m-6x128x6",
-      "file": "sub1m-6x128x6.pt",
-      "group": "sub1m-preview",
-      "status": "preview",
-      "summary": "Strict <1M preview (0.969M inf / 0.985M total, 6 blocks x 6 loops = 36L, rank-2 Q/K + rank-4 FFN LoRA, 50M screen).",
-      "size_bytes": 3984919,
-      "sha256": "20adc6a549ab2e0497c817734c861b52527d15a06b084d1f2c7798d7795edad3",
-      "params_inference": 968995,
-      "params_total": 985379,
-      "effective_depth": 36,
+      "id": "lp1m-4x160x8",
+      "file": "lp1m-4x160x8.pt",
+      "group": "frontier",
+      "status": "released",
+      "summary": "Strict <1M flagship (0.964M inf / 0.984M total, 4 blocks x 8 loops = 32L, d=160, FFN rank-4 LoRA relaxation, BT4 labels, 150M pos).",
+      "size_bytes": 3963987,
+      "sha256": "254ca3d2cb27a111a16f4817999f44235922291bafa307be821eb97cab3c8897",
+      "params_inference": 963939,
+      "params_total": 984419,
+      "effective_depth": 32,
       "arch": {
-        "d_model": 128,
-        "n_layers": 6,
+        "d_model": 160,
+        "n_layers": 4,
+        "n_loops": 1,
+        "n_prelude": 0,
+        "n_coda": 0,
+        "recall": "none",
+        "loop_emb": true,
+        "schedule": [
+          0,
+          1,
+          2,
+          3,
+          0,
+          1,
+          2,
+          3,
+          0,
+          1,
+          2,
+          3,
+          0,
+          1,
+          2,
+          3,
+          0,
+          1,
+          2,
+          3,
+          0,
+          1,
+          2,
+          3,
+          0,
+          1,
+          2,
+          3,
+          0,
+          1,
+          2,
+          3
+        ],
+        "relax_norm_bias": true,
+        "relax_rank": 0,
+        "relax_ffn_rank": 4,
+        "n_heads": 10,
+        "d_ff": 160,
+        "d_pol": 64,
+        "value_bins": 64,
+        "smolgen_dim": 0,
+        "smolgen_compress": 8,
+        "smolgen_gen": 24,
+        "use_reply_head": true,
+        "dropout": 0.0
+      },
+      "training": {
+        "teacher": "BT4 policytune-332 + Stockfish d20+",
+        "positions_seen": 150000000,
+        "optimizer": "Muon + AdamW"
+      },
+      "metrics": {
+        "puzzles_10k": 77.06,
+        "puzzles_10k_top_k3": 86.51,
+        "elo_single_pass": null,
+        "elo_ci95": null,
+        "cpu_ms_per_move": 16.2
+      },
+      "urls": {
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.1.0/lp1m-4x160x8.pt",
+        "huggingface": null
+      }
+    },
+    {
+      "id": "lp750-7x4r",
+      "file": "lp750-7x4r.pt",
+      "group": "frontier",
+      "status": "released",
+      "summary": "0.77M looped relaxed transformer (7 blocks x 4 loops = 28L, d=112, rank-4 Q/K LoRA, BT4 labels, 150M pos) \u2014 beats unlooped 1.04M by +44 Elo.",
+      "size_bytes": 3171012,
+      "sha256": "df22d95a970b2454fe2cf40b6e154ab87f98937aef306b66b0656916e1088dde",
+      "params_inference": 768439,
+      "params_total": 782775,
+      "effective_depth": 28,
+      "arch": {
+        "d_model": 112,
+        "n_layers": 7,
         "n_loops": 1,
         "n_prelude": 0,
         "n_coda": 0,
@@ -521,42 +604,34 @@
           3,
           4,
           5,
+          6,
           0,
           1,
           2,
           3,
           4,
           5,
+          6,
           0,
           1,
           2,
           3,
           4,
           5,
+          6,
           0,
           1,
           2,
           3,
           4,
           5,
-          0,
-          1,
-          2,
-          3,
-          4,
-          5,
-          0,
-          1,
-          2,
-          3,
-          4,
-          5
+          6
         ],
         "relax_norm_bias": true,
-        "relax_rank": 2,
-        "relax_ffn_rank": 4,
-        "n_heads": 8,
-        "d_ff": 144,
+        "relax_rank": 4,
+        "relax_ffn_rank": 0,
+        "n_heads": 7,
+        "d_ff": 120,
         "d_pol": 64,
         "value_bins": 64,
         "smolgen_dim": 0,
@@ -567,18 +642,18 @@
       },
       "training": {
         "teacher": "BT4 policytune-332 + Stockfish d20+",
-        "positions_seen": 50000000,
+        "positions_seen": 150000000,
         "optimizer": "Muon + AdamW"
       },
       "metrics": {
-        "puzzles_10k": 74.95,
-        "puzzles_10k_top_k3": 83.83,
-        "elo_single_pass": null,
-        "elo_ci95": null,
-        "cpu_ms_per_move": 22.6
+        "puzzles_10k": 75.23,
+        "puzzles_10k_top_k3": 84.68,
+        "elo_single_pass": 1893,
+        "elo_ci95": 43,
+        "cpu_ms_per_move": 13.5
       },
       "urls": {
-        "github_release": null,
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.1.0/lp750-7x4r.pt",
         "huggingface": null
       }
     }

@@ -7,7 +7,7 @@ Usage:
     # Download specific models (prefers Hugging Face if configured, else GitHub Releases)
     uv run python scripts/download_models.py lp-8x4r tx-9m-teacher-c2
 
-    # Download a group (`frontier`, `interpretability`, `sub1m-preview`, or `all`)
+    # Download a group (`frontier`, `interpretability`, or `--all`)
     uv run python scripts/download_models.py --group frontier
 
     # Copy & verify from a local directory (e.g. a research checkout or mounted archive)
@@ -72,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="Print the model catalog and exit")
     parser.add_argument(
         "--group",
-        choices=("frontier", "interpretability", "sub1m-preview"),
+        choices=("frontier", "interpretability"),
         help="Download all models in a catalog group",
     )
     parser.add_argument("--all", action="store_true", help="Download every model in manifest.json")

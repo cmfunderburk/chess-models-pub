@@ -87,10 +87,19 @@ Margin-gated dynamic reranking (only evaluating children within `delta = 1.0` lo
 
 ---
 
-## 6. Next Milestone: Strict `<1M` & Interp-Driven Looped Architectures
+## 6. Sub-1M Scaling: `lp750-7x4r` and the Strict `<1M` Flagship (`lp1m-4x160x8`)
 
-Informed directly by our interpretability work ([Write-up 2](02-interpretability.md)), our next milestone targets **strict `< 1.000M` total parameters** (including the training-only reply head) and **wider looped cores**:
-- **50M preview (`sub1m-6x128x6`, `0.969M` inf / `0.985M` total, 36 effective layers with Q/K + FFN LoRA relaxation):** Already matches `1.138M` `sc-relax4` on 1-pass regret (`0.0203` vs. `0.0202`) and beats it on `top_k=3` regret (`0.0144` vs. `0.0147`, 1.0% blunders) with 15% fewer parameters.
-- **Wide looped core (`5×160` × 5 loops = 25L, `1.124M`):** Clean Pareto win over `8×128` × 4 loops (32L, `1.138M`) at 50M positions — 20% faster, fewer params, `+0.90%` on `top_k=3` puzzles ($p = 0.0025$), `+13 Elo` H2H single-pass.
+Applying weight-tied looping with relaxed sharing below 1M parameters produces two strong sub-1M points under the exact 150M-position BT4 protocol:
 
-Once the full 150M-position runs and arena ladders complete, their checkpoints and calibrated ratings will be added to [MODELS.md](../MODELS.md).
+| Model (150M BT4) | Inf (Total) Params | Shape & Sharing | Eff. L | Val Top-1 | 10k Pz (1-pass) | **10k Pz (`k=3`)** | 1-Pass Regret | **`k=3` Regret** | Elo (1-pass) | CPU ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `lp750-7x4r` | 0.768M (0.783M) | `7×112, 0-6*4`, Q/K r4 | 28 | 52.88% | 75.23% | 84.68% | — | — | **1893 ± 43** | 13.5 |
+| **`lp1m-4x160x8`** | **0.964M (0.984M)** | **`4×160, 0-3*8`, FFN r4** | **32** | **53.98%** | **77.06%** | **86.51%** | **0.0185** (bl 1.8%) | **0.0130** (bl 0.9%) | *pending* | 16.2 |
+| *ref:* `ab-8h-muon` | 1.035M (1.052M) | `8×128` unlooped | 8 | 51.98% | 75.46% | 83.38% | 0.0196 | 0.0150 | 1849 ± 35 | 3.9 |
+| *ref:* `lp-8x3` | 1.036M (1.052M) | `8×128 × 3` strict | 24 | 53.64% | 77.37% | 85.84% | 0.0177 | 0.0135 | 1927 ± 26 | 10.6 |
+| *ref:* `lp-8x4r` | 1.138M (1.154M) | `8×128, 0-7*4`, Q/K r4 | 32 | 54.31% | 78.57% | 86.81% | 0.0179 | — | 1951 ± 33 | 15.2 |
+| *ref:* `sz-2m` | 1.893M (1.913M) | `8×160` unlooped | 8 | 53.73% | 78.30% | 86.14% | 0.0173 | 0.0134 | 1943 ± 22 | 5.8 |
+
+- **`lp750-7x4r` (`0.77M`) beats the unlooped 1M baseline by +44 Elo** (`1893` vs. `1849`) and +1.30% on `top_k=3` puzzles (`84.68%` vs. `83.38%`) at 74% of its parameters.
+- **`lp1m-4x160x8` (`0.964M` inf / `0.984M` total, strictly `< 1.000M` even including the training-only reply head):** Inspired directly by our interpretability diagnosis ([Write-up 2](02-interpretability.md)), it pairs a wider `d=160` residual stream with 8 loops and **FFN-only** rank-4 LoRA relaxation (`--relax-rank 0 --relax-ffn-rank 4`). It surpasses both `1.89M` `sz-2m` and `1.04M` `lp-8x3` on `val top-1` (`53.98%`), `top_k=3` puzzles (**86.51%**, `2200+`: 48.2%), and `top_k=3` regret (**0.0130**, 0.9% blunders), landing within `0.30%` of `1.14M` `lp-8x4r`'s `86.81%` `top_k=3` puzzles.
+- **Open question for `v0.2`:** `lp1m-4x160x8` stayed right next to `lp-8x4r` on `val top-1` (`−0.33%`), `val MAE` (`+0.0005`), and `top_k=3` puzzles (`−0.30%`), yet trailed by `−1.51%` on 1-pass puzzles (`77.06%` vs. `78.57%`) after trailing by only `−0.47%` at 50M. Comparing `4×160×8` (FFN LoRA) against `8×128×4` (Q/K LoRA) is a prime target for our next interpretability pass.
