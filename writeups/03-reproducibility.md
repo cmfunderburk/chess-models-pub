@@ -110,10 +110,21 @@ uv run python -m chess_platform.train.train_transformer lp-8x4r \
     --teacher-policy 1.0 --teacher-value 0.5
 ```
 
-**3. With FFN LoRA relaxation (`--relax-ffn-rank 4`) or Stockfish-only training (omit `--labels`):**
+**3. Strict `<1M` flagship (`lp1m-4x160x8`, 0.964M inf / 0.984M total, 4×160 × 8 loops, FFN LoRA):**
 
 ```sh
-# Stockfish-only 1M Muon run (exact optimizer comparison arm):
+uv run python -m chess_platform.train.train_transformer lp1m-4x160x8 \
+    --data data/datasets/eval-d20-full \
+    --labels data/datasets/eval-d20-full-bt4 \
+    --d-model 160 --layers 4 --heads 10 --d-ff 160 \
+    --schedule '0-3*8' --relax --relax-rank 0 --relax-ffn-rank 4 --accum 2 \
+    --opt muon --steps 73242 --bs 2048 --lr 2e-3 --ema-decay 0.9995 \
+    --teacher-policy 1.0 --teacher-value 0.5
+```
+
+**4. Stockfish-only training (omit `--labels`, exact optimizer comparison arm):**
+
+```sh
 uv run python -m chess_platform.train.train_transformer tx-1m-deep-8h-muon \
     --data data/datasets/eval-d20-full --preset 1m-deep --heads 8 \
     --opt muon --steps 48828 --bs 2048 --lr 2e-3 --ema-decay 0.9995

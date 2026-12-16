@@ -116,6 +116,11 @@ Both mechanistic predictions held:
 - **FFN LoRA relaxation** eliminated the final-block `dFFN` spike (`10.29 → 6.13`), lifted `final_eRank` from `37.0 → 45.3` (higher than `d=160`!), and delivered the best 1-pass puzzles, regret, and H2H Elo.
 - **`5×160` × 5 loops** achieved a clean Pareto win over `8×128` × 4 loops with **fewer params** and **20% faster inference** (`25L` vs. `32L`).
 
-### Stability Finding for Deep (`≥ 7×`) Sub-1M Loops
+### Stability Finding & Scaling to the Strict `<1M` Flagship (`lp1m-4x160x8`)
 
-Pushing relaxation to `4×160` looped `8×` (`< 1M` total params) uncovered a sharp failure mode: un-normalized bilinear Q/K LoRAs trained at Muon's `2e-3` AdamW LR exploded at `blk 1` visit 2 (`||dQ||` → `362` vs. `~1.5`), collapsing accuracy. Dropping Q/K LoRA LR (or keeping FFN-only relaxation) stabilizes deep loops, while `sub1m-6x128x6` (`0.969M` inf, 36L, `r2` Q/K + `r4` FFN) trained cleanly and beat `sc-relax4` on `top_k=3` regret with 15% fewer parameters. Full 150M sub-1M runs are currently underway.
+Pushing relaxation to `4×160` looped `8×` (`< 1M` total params) uncovered a sharp failure mode: un-normalized bilinear Q/K LoRAs trained at Muon's `2e-3` AdamW LR exploded at `blk 1` visit 2 (`||dQ||` → `362–445` vs. `~1.5`), collapsing accuracy (`69.54%`), while `relax_ffn` remained completely calm (`1.1–4.1`).
+
+Dropping Q/K LoRA (`--relax-rank 0`) and reallocating to **FFN-only rank-4 LoRA** (`--relax-ffn-rank 4`):
+1. **Eliminated the instability completely** (`max_n1 = 11.3`, `max_rf = 4.58`), cut training VRAM by 2.5 GB, and boosted throughput +21%.
+2. **Won the strict `<1M` 50M bake-off** (`sub1m-4x160x8-ffn`, `0.964M` inf / `0.984M` total): `75.14%` 1-pass / `84.36%` `k=3` puzzles (beating `1.138M` `sc-relax4`'s `84.22%` with 15.3% fewer params) and the lowest `k=3` regret (`0.0141`) of any 50M model.
+3. **Scaled cleanly to 150M (`lp1m-4x160x8`, included in `v0.1.0`):** Reached **`53.98%` val top-1**, **`77.06%` 1-pass / `86.51%` `k=3` puzzles** (`2200+`: 48.2%), and **`0.0130` `k=3` regret** (0.9% blunders) — beating both `1.89M` `sz-2m` and `1.04M` `lp-8x3` on `val top-1`, `k=3` puzzles, and `k=3` regret while staying strictly under 1M total parameters.
