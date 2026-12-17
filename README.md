@@ -1,8 +1,8 @@
 # FROM THE (HUMAN) AUTHOR
 
-I was curious: how strong could a "small" (~1M param), "searchless" chess model be, and what might I be able to learn about transformers from doing some mech interp work on them? So I ("I" -- Neon/Opus did most of the heavy lifting) trained several variations on a ~1M parameter model, using DeepMind's 10,000 puzzles as an explicit test set, and an arena with Stockfish and other models as a more general test/ELO estimate. Note that these ELO estimates are only *internally* consistent.
+I was curious: how strong could a "small" (~1M param), "searchless" chess model be, and what might I learn about transformers from doing some mech interp work on them? So I ("I" -- Neon/Opus did most of the heavy lifting) trained several variations on a ~1M parameter model, using DeepMind's 10,000 puzzles as an explicit test set, and an arena with Stockfish and other models as a more general test/ELO estimate.
 
-It turned out 1M parameter transformers can be very strong quite trivially. So I kept exploring, and here we are.
+It turned out 1M parameter transformers can be very strong quite trivially. So I kept exploring, and here we are. Though, note: ELO estimates are only *internally* consistent.
 
 The repo has only a few headline models -- looped transformers, primarily, and their similarly-sized unlooped counterparts. Others were created along the way -- each an experiment in how various approaches impact final capabilities. Since they exist anyway and may be of interest in their own right, it seems natural to include some them and some discussion of them. Thus, you'll see them mentioned throughout the documents, and can find them in the repo -- for the most part, they're *tiny* models, so they're not wasting much space!
 
@@ -13,7 +13,7 @@ The repo has only a few headline models -- looped transformers, primarily, and t
 >
 > Hi -- it's me, Chris, repo owner and human being.
 >
-> Despite being LLM generated, the following has information you may find useful here. For example: how the models were trained, various intermediary and final statistics, how to use them with your software, etc.
+> Despite being LLM generated, the following has information you may find useful here. For example: how the models were trained, various intermediary and final statistics, how to use them with your software, etc. I've reviewed it all, but much is still open to change as I continue working here.
 >
 > If you'd rather avoid LLM writing, you'll unfortunately have to wait until I find the time to write up my own version. Sorry!
 
