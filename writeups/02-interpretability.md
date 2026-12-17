@@ -1,126 +1,62 @@
-# Inside a 1M Looped Chess Transformer: Mechanistic Interpretability & Optimization
+# Inside a 1M Looped Chess Transformer
 
-Searchless chess transformers are an unusually clean testbed for mechanistic interpretability: every position has **exact symbolic ground truth** (legal attacks, pins, hanging pieces, mate threats, exact Stockfish/BT4 action values) over **64 fixed spatial tokens**, explicit `15×15` 2D relative biases, and bilinear `(from, to)` policy/reply heads.
+Searchless chess transformers provide an unusually crisp laboratory for mechanistic interpretability. Every board position has exact symbolic ground truth (legal attacks, hanging pieces, pins, mate threats, and Stockfish action values) over 64 fixed spatial tokens, explicit 15×15 relative attention biases, and bilinear move heads. Even more usefully, our model suite contains single-variable controlled checkpoints isolating optimizer choice, loop depth, width versus depth at matched Elo, and relaxation mechanism.
 
-Even better, our model suite ([MODELS.md](../MODELS.md)) contains **single-variable controlled checkpoints**:
-- **Optimizer:** `tx-1m-deep-8h` (AdamW) vs. `tx-1m-deep-8h-muon` (Muon) — identical arch, data, and seed.
-- **Loop depth:** `ab-8h-muon` (8L) → `lp-8x2` (16L) → `lp-8x3` (24L) → `lp-8x4r` (32L relaxed).
-- **Width vs. depth at matched Elo (~1950):** `lp-8x4r` (`d=128`, 32L, `1.14M`) vs. `sz-2m` (`d=160`, 8L, `1.89M`).
+This essay presents five mechanistic findings from those controlled pairs and closes the loop by showing how mechanistic diagnosis directly predicted two validated architecture improvements, including our strict sub-1M flagship.
 
-Below are our six main findings — ending with how mechanistic diagnosis directly predicted two validated architecture improvements.
+## Emergent Chess Geometry
 
----
+Every transformer block adds a learned 15×15 relative positional bias indexed by `(Δrank, Δfile)` between every pair of squares, initialized to zero with no chess-movement prior. A uniform 15×15 grid places 65 of 225 cells (28.9%) on legal chess offsets (orthogonal rays, diagonal rays, knight jumps, and self). After training, every model concentrates 65% to 72% of centered relative-bias energy onto chess offsets: roughly 27% to 29% orthogonal rays, 23% to 27% diagonal rays, 9% to 12% knight jumps, and 5% to 9% self.
 
-## 1. Muon vs. AdamW: Preventing Boundary Rank Collapse
+<p align="center">
+  <img src="../figures/fig04_chess_geometry.png" width="100%" alt="Emergent 2D chess geometry learned in 15x15 relative attention bias">
+</p>
+<p align="center">
+  <sub><strong>Figure 4. Emergent 2D chess geometry learned from scratch in <code>rel_bias</code>.</strong> Centered 15×15 relative attention bias grids (<code>Δrank, Δfile</code>, z-scored and clipped at ±4σ) from six heads of the 1.14M looped model (<code>lp-8x4r</code>). Warm coral indicates positive attention bias, blue indicates suppression, and the black center square marks <code>(0, 0)</code>. Heads spontaneously specialize into rook rays (B4 H2, 77% energy), bishop rays (B5 H3, 72%), knight jumps (B4 H3, 55%), forward pawn captures (B0 H1, +6.0σ), backward opponent pawn threats (B0 H3, +4.5σ), and an anti-self global head (B7 H3, self −13.3σ).</sub>
+</p>
 
-Comparing `tx-1m-deep-8h` (AdamW, 74.00% puzzles) against `tx-1m-deep-8h-muon` (Muon on 2D block weights, 74.73% puzzles, −0.028 nats) reveals a striking spectral difference across **every** weight matrix:
+Because the input board is vertically mirrored to the mover's perspective, symmetry emerges strictly from the rules of the game. Left-right mirror correlation across heads reaches +0.92 to +0.97, whereas forward-backward correlation stays at +0.63 to +0.73 because pawns move directionally. As shown in Figure 4, early heads split into forward pawn-capture detectors (`+1, ±1`) and backward opponent pawn-threat detectors (`−1, ±1`), while late layers consistently form anti-self global broadcast heads (`self_z` from −9σ to −14σ) that pool context from every square except the query itself.
 
-| Weight Matrix | AdamW `eff_rank` | Muon `eff_rank` | Δ `eff_rank` | AdamW `stable_rank` | Muon `stable_rank` |
-|---|---:|---:|---:|---:|---:|
-| `Wq` | 62.7 (0.489) | **71.2 (0.556)** | +8.5 | 20.7 | **28.4** |
-| `Wk` | 61.8 (0.483) | **71.0 (0.555)** | +9.2 | 18.1 | **26.2** |
-| `Wv` | 58.2 (0.455) | **67.9 (0.531)** | +9.7 | 17.7 | **22.4** |
-| `proj` | 67.0 (0.523) | **74.4 (0.581)** | +7.4 | 22.6 | **28.0** |
-| `W_gate` / `W_up` / `w3` | 69.2 / 72.5 / 72.8 | **77.9 / 79.6 / 79.4** | +6.6 to +8.7 | 21.1–24.7 | **26.7–31.7** |
+## Muon Prevents Rank Collapse
 
-- **Biggest effect at low-rank boundaries:** At **Layer 0** (reading discrete 13-piece + 64-square embeddings), AdamW collapses `Wq`/`Wv` normalized effective rank to **`0.255` / `0.235`**; Muon nearly **doubles** them to **`0.466` / `0.439`**. At **Layer 7** (the head funnel), AdamW collapses `w3` to `0.484` vs. Muon's `0.615`.
-- **Cleaner per-head circuits:** Muon lifts mean per-head `QK` effective rank (`11.33 → 12.92`) and `OV` (`10.71 → 13.23`) while cutting inter-head QK cosine redundancy nearly **3×** (`0.047 → 0.017`).
+Comparing two identical 8-layer models trained on the same 100M Stockfish positions with the same random seed (`tx-1m-deep-8h` with AdamW at 74.0% puzzles vs. `tx-1m-deep-8h-muon` with Muon on 2D block weights at 74.7% puzzles) exposes a consistent spectral difference across every matrix. Muon raises effective rank by +6.6 to +9.7 dimensions across query, key, value, output, and feed-forward projections while cutting inter-head query-key cosine redundancy nearly threefold (0.047 to 0.017).
 
----
+<p align="center">
+  <img src="../figures/fig05_muon_and_loops.png" width="100%" alt="Muon layer-wise effective rank and loop-by-loop computational phases">
+</p>
+<p align="center">
+  <sub><strong>Figure 5. Spectral preservation under Muon and iterative computation across loops.</strong> <strong>(a)</strong> Normalized effective rank (<code>eRank / d</code>) per block for the exact controlled AdamW vs. Muon pair (<code>tx-1m-deep-8h</code> vs. <code>tx-1m-deep-8h-muon</code>). AdamW collapses <code>Wq</code> rank at Layer 0 (0.25) and FFN <code>w3</code> at Layer 7 (0.48), whereas Muon preserves rank at both boundaries (0.47 and 0.62). <strong>(b)</strong> Symbolic ridge-probe ROC-AUC and hard-puzzle (≥1900 Elo) solve rates across depth in <code>lp-8x4r</code>. Loop 1 solves 1-ply board geometry (>99.7% AUC), while 2-ply opponent-reply probes and hard puzzles (39% to 70%) climb through Loop 4.</sub>
+</p>
 
-## 2. Emergent 2D Chess Geometry in `rel_bias`
+The largest gap occurs at the two low-rank boundaries of the network (Figure 5a). At Layer 0, where attention reads discrete 13-piece and 64-square embeddings, AdamW collapses normalized `Wq` and `Wv` effective rank to 0.255 and 0.235; Muon's orthogonalized updates nearly double both to 0.466 and 0.439. At Layer 7, immediately before the policy and value heads, AdamW compresses FFN output `w3` to 0.484 against Muon's 0.615.
 
-A uniform `15×15` grid places `65 / 225 = 28.9%` of variance on chess movement offsets (orthogonal rays, diagonal rays, knight jumps, self). Without any geometric prior, every trained `ChessTransformer` concentrates **65%–72%** of its centered `rel_bias` energy onto chess offsets:
+## What Do Loops Compute?
 
-- **Typical breakdown (`ab-8h-muon` / `sz-2m`):** ~27–29% orthogonal rays, ~23–27% diagonal rays, ~9–12% knight jumps, ~5–9% self.
-- **Symmetry from data:** Left–right mirror correlation reaches **+0.92 to +0.97**, while forward–backward correlation stays at **+0.63 to +0.73** because pawns are directional (e.g. `lp-8x4r` Block 0 Head 1 peaks on `(1, ±1)` forward pawn captures while Head 3 peaks on `(-1, ±1, 0)` opponent pawn attacks).
-- **Anti-self global heads:** Late layers consistently form heads with `self_z = -9` to `-14` (attend everywhere *except* the query square).
+Inside the 4-loop relaxed model (`lp-8x4r`), zero-initialized per-visit deltas grow only where strict weight tying hurts, acting as an automatic pressure gauge. Block 0 demands twice as much RMSNorm correction across later visits (`||Δ||/||W||` = 0.22, 0.23, 0.38) because Visit 1 reads raw embeddings while Visits 2 through 4 read a deep residual stream. Conversely, Block 7 on Visit 4 inflates its second RMSNorm delta to 65% of base weight norm and fires a 4.3× larger FFN update (norm 14.0 vs. 1.6 to 3.3 on Visits 1 through 3), compressing activation effective rank from 34.0 to 26.0 into the readout heads. Meanwhile, rank-4 Q/K LoRAs saturate all four singular values and stay mutually orthogonal across visits (`cos(v2, v4) = −0.035`).
 
----
+Closed-form linear ridge probes over the 64 square activations (1,200 held-out boards, Figure 5b) reveal a clean algorithmic division of labor across loops. By the end of Loop 1 (step 8), linear probes already decode 1-ply board geometry almost perfectly: our attacks (99.7% ROC-AUC), opponent attacks (99.7%), our hanging pieces (99.7%), opponent hanging pieces (99.9%), and pins (99.7%). Loops 2 through 4 do not refine static board state; instead, they drive multi-ply lookahead. Probes for the best move's target square climb from 94.6% to 97.5%, probes for the 2-ply opponent reply climb monotonically through step 32 (91.6% to 95.3%), and solve accuracy on hard puzzles (≥1900 Elo) climbs from 39.2% at Loop 1 to 51.2%, 60.7%, and 70.1% at Loop 4.
 
-## 3. Weight-Tied Looping: Implicit Prelude/Coda & Algorithmic Phases
+Comparing matched-Elo narrow-deep looped (`lp-8x4r`, width 128, 32 layers, 1947 Elo) against wider-shallow unlooped (`sz-2m`, width 160, 8 layers, 1942 Elo) confirms that depth and width specialize differently. Despite tying overall, the two models disagree on 11.6% of the 10k puzzles (oracle union 84.2%) and over half of their blunders are disjoint. Depth wins hard tactics (`2200+`: +2.8%), 4+ move lines (+3.7%), quiet first moves (+1.8%), and sparse endgames (+1.1%), whereas width edges shallow pattern recognition (`<1000`: +0.4%, mate-in-1: +0.4%, checks: +0.3%).
 
-In `lp-8x4r`, per-visit relaxed deltas start at zero and only grow where strict weight sharing hurts. Measuring `||delta|| / ||base||` exposes exactly where strict looping breaks down:
+## Where Do Blunders Live?
 
-- **Boundary pressure:** `blk 0` demands 2× larger `relax_norm1` (`0.22 / 0.23 / 0.38` across visits 2/3/4) because visit 1 reads raw board embeddings while visits 2–4 read a deep residual stream. Conversely, `blk 7` visit 4 blows up `relax_norm2` to **65%** of base norm because the final visit must execute a huge FFN readout projection using *only* a 128-dim RMSNorm vector.
-- **Universal final-block "coda explosion":** In every model, the final block fires a sharp FFN update that compresses activation effective rank `eRank` into the readout heads (`lp-8x4r` `blk 7` FFN update norm is `1.6 / 2.2 / 3.3` on visits 1–3, then jumps **4.3× to `14.0`** on visit 4, compressing `eRank` from `34.0 → 26.0`).
-- **Orthogonal per-visit routing:** Rank-4 Q/K LoRAs completely saturate all 4 singular values (`1.00 / 0.85 / 0.73 / 0.61`) and stay mutually orthogonal across visits (`cos(v2, v4) = -0.035`).
-- **Why looping saturates after ~4 loops:** `lp-8x4r`'s residual `eRank` plateaus by Loop 2–3 (`25.7 → 32.1 → 34.0 → 32.6`, vs. `44.7` in `d=160` `sz-2m` and `71.8` in `d=256` `tx-9m`), with `CKA(L2, L3) = 0.988`. Easy puzzles (`<1100`) are already **89.4%** solved at Loop 2, whereas hard puzzles (`>=1900`) climb through every single loop: **`39.2%` (L1) → `51.2%` (L2) → `60.7%` (L3) → `70.1%` (L4)**.
+Why do 1M single-pass models still blunder 1.7% of moves, and why does one-ply `top_k=3` catch 64% of those blunders? Three diagnostic probes rule out simple explanations. First, on `lp-8x4r`'s blunders, the auxiliary root reply head already predicts the opponent's exact refutation 42.4% top-1 and 68.7% top-3, more often than it predicts the reply to the good move (32.7%). In 86% of cases, the blunder fails to stop a pre-existing threat. Second, training action-value `Q(s, a)` probes on frozen final activations fails to match `top_k=3` (0.0188 to 0.0288 vs. 0.0128 regret): the root residual stream encodes unconditional threats rather than move-conditional safety. Third, a working-memory eviction test falsifies naive feature forgetting: on the exact subset where `lp-8x4r` blunders at Loop 4 while `sz-2m` succeeds, the `our_hang` probe remains at 0.9977 ROC-AUC at Loop 4 (down only 0.0003 from Loop 1).
 
-### Symbolic Concept Probes Across Loops (ROC-AUC on 1,200 Held-Out Boards)
+To locate where blunder avoidance actually lives, we fine-tune `lp-8x4r` with a BT4-valued Expected-Regret objective that fixes 47 out-of-distribution blunders, then transplant individual components from the fine-tuned checkpoint back into the base model (Figure 6a). Transplanting only the policy head and final norm recovers just 6.2% of the margin flip, and transplanting only the relaxed deltas recovers 3.1%. By contrast, transplanting the shared backbone weights recovers 79.1% (and the full backbone with the frozen base policy head recovers 85.6%), led by feed-forward layers (39.8% vs. 35.0% for attention) and late blocks 4 through 7 (49.1% vs. 26.4% for blocks 0 through 3). Blunder avoidance is a distributed multi-loop FFN circuit rather than a head-level reweighting.
 
-Closed-form ridge probes over the 64 square activations show a clean division of labour:
+<p align="center">
+  <img src="../figures/fig06_causal_patching.png" width="100%" alt="Causal patching of blunder fixes and controlled 50M architecture validation">
+</p>
+<p align="center">
+  <sub><strong>Figure 6. Causal patching locates blunder avoidance in late-block FFNs and predicts architecture wins.</strong> <strong>(a)</strong> Margin-flip recovery when transplanting individual components from an Expected-Regret fine-tuned model back into <code>lp-8x4r</code> (47 out-of-distribution blunder fixes). The policy head (6.2%) and relaxed deltas (3.1%) explain little; shared backbone FFNs and late blocks dominate. <strong>(b)</strong> Controlled 50M-position screen validating both mechanistic predictions against baseline <code>sc-relax4</code>: FFN rank-4 LoRA cuts the final-block FFN spike (10.3 to 6.1) and lifts final activation effective rank (37.0 to 45.3), while both wider <code>5×160</code> and FFN-relaxed arms improve <code>top_k=3</code> puzzles.</sub>
+</p>
 
-| `lp-8x4r` step | `our_att` | `opp_att` | `our_hang` | `opp_hang` | `pinned` | `best_fr` | `best_to` | `rep_fr` | `rep_to` |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Step 0 (stem) | 0.805 | 0.796 | 0.956 | 0.965 | 0.917 | 0.955 | 0.745 | 0.956 | 0.708 |
-| **Step 8 (end L1)** | **0.9974** | **0.9965** | **0.9970** | **0.9987** | **0.9970** | 0.977 | 0.946 | 0.965 | 0.916 |
-| Step 16 (end L2) | 0.9953 | 0.9949 | 0.9932 | 0.9985 | 0.9937 | 0.981 | 0.968 | 0.967 | 0.935 |
-| Step 24 (end L3) | 0.9943 | 0.9947 | 0.9922 | 0.9982 | 0.9941 | 0.986 | 0.976 | 0.974 | 0.946 |
-| **Step 32 (end L4)** | 0.9906 | 0.9929 | 0.9920 | 0.9969 | 0.9907 | **0.990** | **0.975** | **0.980** | **0.953** |
+## Interp-Predicted Architecture Wins
 
-**Loop 1 solves 1-ply board geometry (`>0.997` AUC).** Loops 2–4 compute 1-ply move selection and **2-ply opponent-reply lookahead** (`rep_fr`, `rep_to` climb monotonically through step 32), while slightly overwriting raw 1-ply attack sharpness inside `d=128`.
+The diagnostics above produce two falsifiable predictions: widening the looped residual stream from 128 to 160 should relieve the 34-dimensional effective-rank bottleneck, and relaxing the FFN (`--relax-ffn-rank 4`) should eliminate Block 7's final-visit readout spike while letting late FFNs specialize across loops. Testing both predictions head-to-head in a controlled 50M-position screen against `8×128 × 4` Q/K-relaxed baseline (`sc-relax4`, Figure 6b) confirms both hypotheses. FFN relaxation eliminates the final-block FFN spike (10.29 to 6.13), raises final effective rank from 37.0 to 45.3, and improves `top_k=3` puzzles (+0.6%, `p = 0.034`), regret (0.0202 to 0.0194), and head-to-head Elo (+15). Widening to `5×160 × 5` delivers +0.9% on `top_k=3` puzzles (`p = 0.003`) with fewer parameters and 20% faster CPU inference.
 
----
+Pushing to 8 loops strictly under 1M total parameters (`4×160 × 8`) reveals a sharp failure mode in Q/K LoRA relaxation. Unnormalized bilinear Q/K LoRAs trained at Muon's `2e-3` AdamW learning rate explode at Block 1 Visit 2 (`||ΔQ||` reaching 362 to 445 vs. ~1.5 normally), collapsing 10k puzzles to 69.5%, while FFN LoRA deltas stay calm (1.1 to 4.1). Dropping Q/K LoRA entirely and reallocating to FFN-only rank-4 LoRA eliminates the instability, reduces training VRAM by 2.5 GB, increases throughput 21%, and scales cleanly to 150M positions as our strict sub-1M flagship `lp1m-4x160x8` (0.96M inference / 0.98M total parameters, 1941 Elo, 86.5% `top_k=3` puzzles).
 
-## 4. Width vs. Depth at Matched Elo (`lp-8x4r` vs. `sz-2m`)
+## Discussion and Open Questions
 
-Despite tying overall (~1950 Elo; 78.57% vs. 78.30% 10k puzzles; `0.0172` vs. `0.0173` regret), narrow deep (`lp-8x4r`, `d=128, 32L`) and wider shallow (`sz-2m`, `d=160, 8L`) play remarkably complementary chess:
-- **11.59% disagreement on 10k puzzles** (oracle union = **84.23%**, close to 9.4M `tx-9m`'s 85.98%).
-- **Depth wins deep, quiet tactics & endgames:** `2200+` puzzles (**+2.83%**), `4+ move` puzzles (**+3.69%**), quiet first moves (**+1.80%**), endgames ≤10 pieces (**+1.12%**).
-- **Width edges shallow pattern recognition:** `<1000` (`+0.40%`), mate puzzles (`+0.37%`), first-move checks (`+0.33%`).
-- **>50% disjoint blunders:** On 20k roots, a simple 50/50 logit ensemble cuts regret from `0.0172 / 0.0173 → 0.0162` (more than halfway to `3.44M` `sz-3.5m`).
-
----
-
-## 5. Blunder Autopsy & Causal Patching
-
-Why do ~1M single-pass nets still blunder ~1.7% of moves — and why does `top_k=3` catch 64% of them?
-
-1. **The model already knows the opponent's refutation at the root:** On `lp-8x4r`'s saved blunders, the auxiliary root `reply_head` predicts the exact opponent refutation to the blunder **42.4% top-1 / 68.7% top-3** — *more often* than it predicts the reply to the good move (`32.7%`). In 86% of cases, the blunder simply fails to stop a pre-existing opponent threat.
-2. **Frozen-`h` probing proves move-conditional safety isn't linearly readable:** Training bilinear or MLP `Q(s, a)` heads on frozen final `h` fails to match `top_k=3` (`0.0188–0.0288` vs. `0.0128` regret). Frozen `h` encodes *unconditional* threats, not *move-conditional* threat neutralization.
-3. **Value blind spot on blunder children:** Value MAE on blunder children is **~4.4× worse** than on ordinary chosen moves (`0.193` vs. `0.044`), though on-policy top-5 Child-Value training cuts that error by 10–15%.
-4. **Causal patching of Expected-Regret fixes:** Fine-tuning `lp-8x4r` with a BT4-valued Expected-Regret loss (`E_p[regret]`) fixes 47–73 OOD blunders (net −20 to −31 on 20k roots). Transplanting individual components from the fine-tuned model back into `lp-8x4r` isolates *where* blunder avoidance lives:
-
-| Causal component transplanted into `lp-8x4r` | Margin-flip recovery (`k6_er5_cv15`, $n=47$) | Blunders flipped |
-|---|---:|---:|
-| `ONLY pol_head + norm_out` | 6.2% | 25.5% |
-| `ONLY relax_* + step_emb` | 3.1% | 12.8% |
-| `ONLY Loop 3` | 25.0% | 40.4% |
-| `Prefix L1..L3` | 61.2% | 63.8% |
-| **`Full ft backbone + BASE pol_head`** | **85.6%** | **89.4%** |
-| `swap attn_only` vs. **`swap ffn_only`** | 35.0% vs. **39.8%** | 46.8% vs. **57.4%** |
-| `swap blk0_3` vs. **`swap blk4_7`** | 26.4% vs. **49.1%** | 40.4% vs. **74.5%** |
-| **`swap shared_weights_only`** | **79.1%** | **85.1%** |
-
-**Mechanistic takeaway:** Blunder avoidance is a distributed multi-loop **shared backbone circuit** — dominated by **FFNs** and **blocks 4–7**, with super-additive Loop 1–3 → Loop 4 interaction — NOT a policy-head or Q/K-LoRA patch.
-
----
-
-## 6. Closing the Loop: Interp-Predicted Architecture Wins
-
-Sections 3–5 produced two falsifiable architectural predictions:
-1. **Widen the looped core (`d=128 → 160`)** to relieve the `eRank` ceiling (~34D) while keeping ~1.1M params via fewer unique blocks looped more times (`5×160` × 5 loops = 25L, `1.124M`).
-2. **Relax the FFN (`--relax-ffn-rank 4`)** so `blk 7` visit 4 no longer explodes `relax_norm2` / `dFFN` and FFNs can specialize across loops.
-
-Tested head-to-head in a controlled 50M-position screen against `sc-relax4` (`8×128, 0-7*4, r4`, `1.138M`):
-
-| Arm | Inf Params | Eff. L | Final `eRank` | Final `dFFN` | 10k Pz (1-pass) | 10k Pz (`k=3`) | 1-Pass Regret | Single-Pass H2H Elo | CPU ms |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `sc-relax4` *(baseline)* | 1.138M | 32 | 37.0 | 10.29 | 75.61% | 84.22% | 0.0202 | 0 *(anchor)* | 15.7 |
-| **`sc-w160-5x5r`** | **1.124M** | **25** | **39.9** | 16.18 | 75.60% | **85.12%** (+0.90%, $p=.0025$) | **0.0195** | **+13 ± 32** | **12.7** |
-| **`sc-relax4-ffn`** | 1.204M | 32 | **45.3** | **6.13** | **75.72%** | **84.85%** (+0.63%, $p=.034$) | **0.0194** | **+15 ± 32** | 19.5 |
-| `sc-pc6x5r` *(explicit P+C)* | 1.138M | 32 | 32.3 | 25.60 | 75.05% | 84.52% | 0.0196 | — | 15.9 |
-
-Both mechanistic predictions held:
-- **FFN LoRA relaxation** eliminated the final-block `dFFN` spike (`10.29 → 6.13`), lifted `final_eRank` from `37.0 → 45.3` (higher than `d=160`!), and delivered the best 1-pass puzzles, regret, and H2H Elo.
-- **`5×160` × 5 loops** achieved a clean Pareto win over `8×128` × 4 loops with **fewer params** and **20% faster inference** (`25L` vs. `32L`).
-
-### Stability Finding & Scaling to the Strict `<1M` Flagship (`lp1m-4x160x8`)
-
-Pushing relaxation to `4×160` looped `8×` (`< 1M` total params) uncovered a sharp failure mode: un-normalized bilinear Q/K LoRAs trained at Muon's `2e-3` AdamW LR exploded at `blk 1` visit 2 (`||dQ||` → `362–445` vs. `~1.5`), collapsing accuracy (`69.54%`), while `relax_ffn` remained completely calm (`1.1–4.1`).
-
-Dropping Q/K LoRA (`--relax-rank 0`) and reallocating to **FFN-only rank-4 LoRA** (`--relax-ffn-rank 4`):
-1. **Eliminated the instability completely** (`max_n1 = 11.3`, `max_rf = 4.58`), cut training VRAM by 2.5 GB, and boosted throughput +21%.
-2. **Won the strict `<1M` 50M bake-off** (`sub1m-4x160x8-ffn`, `0.964M` inf / `0.984M` total): `75.14%` 1-pass / `84.36%` `k=3` puzzles (beating `1.138M` `sc-relax4`'s `84.22%` with 15.3% fewer params) and the lowest `k=3` regret (`0.0141`) of any 50M model.
-3. **Scaled cleanly to 150M (`lp1m-4x160x8`, included in `v0.1.0`):** Reached **`53.98%` val top-1**, **`77.06%` 1-pass / `86.51%` `k=3` puzzles** (`2200+`: 48.2%), and **`0.0130` `k=3` regret** (0.9% blunders) — beating both `1.89M` `sz-2m` and `1.04M` `lp-8x3` on `val top-1`, `k=3` puzzles, and `k=3` regret while staying strictly under 1M total parameters.
+This sequence demonstrates a complete interpretability loop: spectral and activation audits identified a specific final-block FFN bottleneck, causal patching confirmed that blunder avoidance lives primarily in late-block FFNs, and moving LoRA relaxation from Q/K to FFN both cured an 8-loop instability and unlocked sub-1M parity with a 1.9M unlooped model. One open puzzle remains for our next mechanistic pass: at 150M positions, `lp1m-4x160x8` matches `lp-8x4r` in arena games (1941 vs. 1947 Elo) and `top_k=3` puzzles (86.5% vs. 86.8%), yet trails by 1.5% on single-pass puzzles (77.1% vs. 78.6%). Comparing how 8-loop FFN relaxation versus 4-loop Q/K relaxation allocates attention routing on single-pass tactics should clarify whether hybrid attention-plus-FFN relaxation (with normalized Q/K adapters) closes that gap.

@@ -389,6 +389,7 @@ class ChessTransformer(nn.Module):
         *,
         return_reply: bool = False,
         loops: int | None = None,
+        detach_value_trunk: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Forward pass.
 
@@ -440,8 +441,9 @@ class ChessTransformer(nn.Module):
         policy_logits = torch.cat((base.reshape(h.shape[0], 4096), underpromo), dim=-1)
 
         # Value head (attention pooling over 64 squares)
-        pool_w = F.softmax(self.val_pool(h), dim=1)  # [B, 64, 1]
-        pooled = (h * pool_w).sum(dim=1)
+        h_val = h.detach() if detach_value_trunk else h
+        pool_w = F.softmax(self.val_pool(h_val), dim=1)  # [B, 64, 1]
+        pooled = (h_val * pool_w).sum(dim=1)
         value_logits = self.val_head(pooled)
 
         if return_reply:

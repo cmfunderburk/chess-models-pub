@@ -85,8 +85,8 @@
       "metrics": {
         "puzzles_10k": 78.57,
         "puzzles_10k_top_k3": 86.81,
-        "elo_single_pass": 1945,
-        "elo_ci95": 19,
+        "elo_single_pass": 1947,
+        "elo_ci95": 18,
         "cpu_ms_per_move": 15.2
       },
       "urls": {
@@ -135,8 +135,8 @@
       "metrics": {
         "puzzles_10k": 77.37,
         "puzzles_10k_top_k3": 85.84,
-        "elo_single_pass": 1921,
-        "elo_ci95": 19,
+        "elo_single_pass": 1927,
+        "elo_ci95": 18,
         "cpu_ms_per_move": 10.6
       },
       "urls": {
@@ -185,8 +185,8 @@
       "metrics": {
         "puzzles_10k": 76.71,
         "puzzles_10k_top_k3": 85.15,
-        "elo_single_pass": 1876,
-        "elo_ci95": 24,
+        "elo_single_pass": 1888,
+        "elo_ci95": 19,
         "cpu_ms_per_move": null
       },
       "urls": {
@@ -235,8 +235,8 @@
       "metrics": {
         "puzzles_10k": 75.46,
         "puzzles_10k_top_k3": 83.38,
-        "elo_single_pass": 1846,
-        "elo_ci95": 25,
+        "elo_single_pass": 1849,
+        "elo_ci95": 19,
         "cpu_ms_per_move": 3.9
       },
       "urls": {
@@ -285,7 +285,7 @@
       "metrics": {
         "puzzles_10k": 78.3,
         "puzzles_10k_top_k3": 86.14,
-        "elo_single_pass": 1938,
+        "elo_single_pass": 1942,
         "elo_ci95": 17,
         "cpu_ms_per_move": 5.8
       },
@@ -335,8 +335,8 @@
       "metrics": {
         "puzzles_10k": 81.21,
         "puzzles_10k_top_k3": 88.54,
-        "elo_single_pass": 1987,
-        "elo_ci95": 21,
+        "elo_single_pass": 2000,
+        "elo_ci95": 18,
         "cpu_ms_per_move": 9.1
       },
       "urls": {
@@ -385,9 +385,9 @@
       "metrics": {
         "puzzles_10k": 85.98,
         "puzzles_10k_top_k3": 91.69,
-        "elo_single_pass": 2121,
+        "elo_single_pass": 2126,
         "elo_ci95": 24,
-        "elo_top_k3": 2248,
+        "elo_top_k3": 2253,
         "cpu_ms_per_move": 19.5
       },
       "urls": {
@@ -569,8 +569,8 @@
       "metrics": {
         "puzzles_10k": 77.06,
         "puzzles_10k_top_k3": 86.51,
-        "elo_single_pass": 1940,
-        "elo_ci95": 25,
+        "elo_single_pass": 1941,
+        "elo_ci95": 20,
         "cpu_ms_per_move": 16.2
       },
       "urls": {
@@ -648,7 +648,7 @@
       "metrics": {
         "puzzles_10k": 75.23,
         "puzzles_10k_top_k3": 84.68,
-        "elo_single_pass": 1895,
+        "elo_single_pass": 1899,
         "elo_ci95": 24,
         "cpu_ms_per_move": 13.5
       },

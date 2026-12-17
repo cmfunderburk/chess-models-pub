@@ -21,126 +21,108 @@ The repo has only a few headline models -- looped transformers, primarily, and t
 
 # Searchless Chess Transformers
 
-**How strong can a ~1M-parameter single-pass neural network play chess — and what circuits actually form inside it?**
+How compressible is chess in a neural network that evaluates each board in a single forward pass, and what circuits form inside compressed chess models? This repository releases pretrained checkpoints, playable engines, evaluation benchmarks, and mechanistic interpretability studies for a family of compact 64-square Policy+Value transformers ranging from 0.77M to 9.40M parameters. Without tree search, a relaxed weight-tied looped transformer strictly under 1M total parameters reaches 1941 Elo (77.1% single-pass and 86.5% one-ply `top_k=3` on DeepMind's 10,000-puzzle benchmark), matching an unlooped 1.9M network. Fine-tuning the same sub-1M model with pure outcome Proximal Policy Optimization (PPO) raises single-pass play to 1971 Elo, while post-training quantization remains lossless down to 6 bits (0.70 MB to 0.83 MB on disk).
 
-This repository publishes the **`v0.1.0`** checkpoints, mechanistic interpretability studies, playable engines (UCI + GUI), and reproducible training/evaluation code from our searchless chess transformer research. Every model plays chess in a **single forward pass** over 64 square tokens — no tree search, no MCTS, no alpha-beta — yet reaches **1951 Elo** (78.57% on DeepMind's 10,000-puzzle benchmark) at **1.14M parameters** (~15 ms/move on one CPU thread), **77.06% single-pass / 86.51% `top_k=3` puzzles** strictly **under 1M total parameters** (`0.964M` inference / `0.984M` total), and **2122 Elo** (85.98% puzzles) at **9.40M parameters**.
+<p align="center">
+  <img src="figures/fig01_compression_frontier.png" width="100%" alt="Compression frontier of searchless chess transformers across parameters and bytes">
+</p>
+<p align="center">
+  <sub><strong>Figure 1. Compression frontier of searchless chess transformers.</strong> <strong>(a)</strong> Single-pass Arena Elo against inference parameters across 41,800 book-300 games (<code>stockfish:skill=8 = 2200</code>). Unlooped supervised models follow a clean log-linear trend from 1.0M to 184M Lc0 BT4. Weight-tied looping shifts the frontier upward by about 90 Elo at 1M parameters (<code>0.96M</code> <code>lp1m-4x160x8</code> at 1941 Elo; <code>1.14M</code> <code>lp-8x4r</code> at 1947 Elo), matching a 2× larger unlooped model, and pure outcome PPO (<code>rl-lp1m-sp2</code>, <code>0.96M</code>) reaches 1971 ± 28 Elo. <strong>(b)</strong> DeepMind 10k single-pass puzzle accuracy against weight footprint under post-training quantization (FP16 to INT4). Every model stays lossless down to INT6 (about 0.75 bytes per parameter), where 1.14M looped <code>lp-8x4r</code> (0.83 MB, 78.8%) outperforms 3.4M unlooped <code>sz-3.5m</code> at INT4 (1.75 MB, 76.8%) in less than half the bytes.</sub>
+</p>
 
----
+## Relaxed Weight-Tied Looping
 
-## Headline Results (`v0.1.0`)
+At 1M parameters, unlooped transformers hit a capacity wall that better teacher labels, minor shape changes, and DAgger barely move. Reusing a small stack of blocks multiple times with zero-initialized per-visit corrections (RMSNorm scales, 2D relative bias offsets, and rank-4 feed-forward LoRA adapters) trades inference compute for parameter efficiency without forcing every pass to share identical readout weights.
 
-All numbers below are **single-pass** (one forward pass per move, no search) unless marked `top_k=3` (1-ply value reranking of the policy's top 3 moves). Elo is a combined Bradley-Terry fit over 24,800+ games on the committed 300-position opening book ([data/books/lichess-p10-14-300.epd](data/books/lichess-p10-14-300.epd)) anchored at `stockfish:skill=8 = 2200` (50 ms/move). CPU latency is single-threaded (`OMP_NUM_THREADS=1`, Ryzen 7 5800X3D).
+<p align="center">
+  <img src="figures/fig02_relaxed_looping.png" width="100%" alt="Relaxed weight-tied looping architecture and PyTorch block update">
+</p>
+<p align="center">
+  <sub><strong>Figure 2. Relaxed weight-tied looping architecture and forward pass.</strong> <strong>(a)</strong> Unrolled view of the sub-1M flagship (4 shared blocks of width 160 executed 8 times, 0.96M inference parameters, 32 effective layers). Visit 1 uses shared base weights only to compute 1-ply board geometry, whereas visits 2 through 8 apply per-visit corrections. <strong>(b)</strong> Exact 12-line PyTorch block update, with shaded lines marking the zero-initialized per-visit corrections (+6% parameters).</sub>
+</p>
+
+## Headline Results
+
+Every flagship model is measured under two readouts: single-pass policy selection (what the network can foresee in one forward pass) and `top_k=3` (scoring the policy's top three legal moves with the value head, testing one-ply recognition without tree search). Arena Elo is a combined Bradley-Terry fit over 41,800 games on the committed 300-opening book ([data/books/lichess-p10-14-300.epd](data/books/lichess-p10-14-300.epd)), anchored at `stockfish:skill=8 = 2200` at 50 ms per move. CPU latency is single-threaded (`OMP_NUM_THREADS=1`, Ryzen 7 5800X3D).
 
 | Model | Inf Params | Eff. Depth | 10k Puzzles | `top_k=3` Pz | Single-Pass Elo | CPU ms/move |
 |---|---:|---:|---:|---:|---:|---:|
-| `tx-9m-teacher-c2` *(SF d20+, ~400M pos)* | 9.40M | 14 | **85.98%** | **91.69%** | **2122 ± 24** | 19.5 |
-| `sz-3.5m` *(BT4, 150M pos)* | 3.44M | 10 | 81.21% | 88.54% | 1990 ± 22 | 9.1 |
-| **`lp-8x4r`** *(BT4, 150M; 8×128 × 4 loops, Q/K r4)* | **1.14M** | **32** | **78.57%** | **86.81%** | **1951 ± 33** | 15.2 |
-| `sz-2m` *(BT4, 150M; matched-Elo width pair)* | 1.89M | 8 | 78.30% | 86.14% | 1943 ± 22 | 5.8 |
-| `lp-8x3` *(BT4, 150M; 8×128 × 3 loops, strict)* | 1.04M | 24 | 77.37% | 85.84% | 1927 ± 26 | 10.6 |
-| **`lp1m-4x160x8`** *(BT4, 150M; `<1M` total, 4×160 × 8 loops, FFN r4)* | **0.96M** | **32** | **77.06%** | **86.51%** | *arena pending* | 16.2 |
-| `lp750-7x4r` *(BT4, 150M; 7×112 × 4 loops, Q/K r4)* | **0.77M** | **28** | 75.23% | 84.68% | **1893 ± 43** | 13.5 |
-| `ab-8h-muon` *(BT4, 150M; 8×128 unlooped baseline)* | 1.04M | 8 | 75.46% | 83.38% | 1849 ± 35 | 3.9 |
-| *ref:* Lc0 BT4 `policytune-332` *(teacher)* | 184M | 15 | 94.07% | — | 2386 ± 43 | GPU only |
+| `tx-9m-teacher-c2` | 9.40M | 14 | 86.0% | 91.7% | 2126 ± 24 | 19.5 |
+| `sz-3.5m` | 3.44M | 10 | 81.2% | 88.5% | 2000 ± 18 | 9.1 |
+| `rl-lp1m-sp2` *(PPO, staged v0.2)* | 0.96M | 32 | 76.5% | 84.7% | 1971 ± 28 | 16.2 |
+| `lp-8x4r` *(looped, Q/K r4)* | 1.14M | 32 | 78.6% | 86.8% | 1947 ± 18 | 15.2 |
+| `sz-2m` *(unlooped width pair)* | 1.89M | 8 | 78.3% | 86.1% | 1942 ± 17 | 5.8 |
+| `lp1m-4x160x8` *(`<1M`, FFN r4)* | 0.96M | 32 | 77.1% | 86.5% | 1941 ± 20 | 16.2 |
+| `lp750-7x4r` *(looped, Q/K r4)* | 0.77M | 28 | 75.2% | 84.7% | 1899 ± 24 | 13.5 |
+| `ab-8h-muon` *(unlooped baseline)* | 1.04M | 8 | 75.5% | 83.4% | 1849 ± 19 | 3.9 |
+| *ref:* Pawn (`d3xvn/pawn`) | 0.94M | — | 74.6% | 80.1% | 1838 ± 26 | — |
+| *ref:* Lc0 BT4 (`policytune-332`) | 184M | 15 | 94.1% | — | 2415 ± 32 | GPU only |
+| *ref:* DeepMind `searchless-270m` | 270.7M | 16 | 94.2% *(all)* | — | 2424 ± 41 *(all)* | GPU only |
 
----
+See [MODELS.md](MODELS.md) for the complete checkpoint catalog, controlled interpretability pairs, SHA-256 checksums, and release hosting details.
 
-## Key Findings
+## Research Write-Ups
 
-### 1. Scaling & Weight-Tied Looping ([Write-up 1 →](writeups/01-scaling-and-looping.md))
-- **Parameters dominate standard levers.** Each doubling of parameters adds ~60 Elo and ~2.8 puzzle points. At 1M parameters, teacher choice (Lc0 BT4 vs. Stockfish), minor architecture reshuffles, and 125k-game DAgger each moved single-pass Elo by ≤ 10 points.
-- **Weight-tied looping breaks the 1M ceiling.** Running the same 8 blocks 3 times (`lp-8x3`) gains **+78 Elo** over a single pass (`ab-8h-muon`). Running 4 loops with zero-initialized per-visit corrections (`--relax --relax-rank 4`, +10% params) yields `lp-8x4r` (**1951 Elo**, +1.20 puzzle points over `lp-8x3`, $p = 0.0002$), matching an unlooped `1.89M` network (`sz-2m`) at 60% of the parameters. Even at **0.77M** parameters, looped `lp750-7x4r` reaches **1893 Elo** (+44 Elo over the 1.04M unlooped baseline).
-- **Strict `<1M` flagship (`lp1m-4x160x8`, `0.964M` inf / `0.984M` total):** Driven directly by our interpretability diagnosis (wider `d=160` residual stream + FFN-only LoRA relaxation to avoid deep-loop Q/K instability), `4×160` looped `8×` beats both `1.89M` `sz-2m` and `1.04M` `lp-8x3` on `val top-1` (`53.98%`), `top_k=3` puzzles (**86.51%**, `2200+`: 48.2%), and `top_k=3` regret (**0.0130**, 0.9% blunders).
-- **Minimal 1-ply value reranking (`top_k=3`) adds ~120 Elo** without tree search: `tx-9m-teacher-c2` reaches **91.69% puzzles / 2249 Elo** and `lp-8x4r` reaches **86.81% puzzles**.
+The project findings are organized into three essays and a reproducibility guide:
 
-### 2. Mechanistic Interpretability ([Write-up 2 →](writeups/02-interpretability.md))
-Because chess has exact symbolic ground truth over 64 square tokens and our suite includes single-variable controlled checkpoints (AdamW vs. Muon, unlooped vs. 2×/3×/4× looped, width vs. depth at matched Elo), we can inspect what these networks actually compute:
-- **Muon prevents boundary rank collapse.** On an exact controlled pair (`tx-1m-deep-8h` vs. `tx-1m-deep-8h-muon`), Muon nearly **doubles** Layer 0 `Wq`/`Wv` effective rank (`0.255 → 0.466`), cuts inter-head QK redundancy ~3×, and outperforms AdamW across every matrix.
-- **2D relative bias learns chess geometry from scratch.** 65%–72% of `15×15` relative-bias energy concentrates on chess rays and knight jumps (vs. 28.9% uniform), with +0.92–0.97 left–right symmetry and directional pawn-capture asymmetry.
-- **Loop 1 solves 1-ply board state; Loops 2–4 compute multi-ply lookahead.** Linear probes hit `>0.997` ROC-AUC on attacks, hanging pieces, and pins by Loop 1, while best-move and 2-ply opponent-reply probes climb monotonically through Loop 4 (`step 32`).
-- **Causal patching of blunder avoidance reveals a distributed FFN backbone circuit — and predicts better architectures.** Patching Expected-Regret fine-tuned checkpoints back into `lp-8x4r` shows `pol_head` explains only 1%–6% of blunder fixes while the shared backbone explains 75%–79%, led by **FFNs** and **blocks 4–7**. Adding per-visit FFN LoRA relaxation (`--relax-ffn-rank 4`) eliminates the final-block readout bottleneck and lifts effective rank (`37.0 → 45.3`), while dropping Q/K LoRAs fixes deep-loop (`8×`) explosion and unlocks stable `<1M` `4×160×8` training.
-
----
+1. **[Scaling, Looping, and Outcome RL](writeups/01-scaling-looping-and-rl.md)** covers the parameter scaling frontier, negative results at 1M parameters (DAgger, shape tweaks, and 1-ply Expert Iteration), relaxed weight-tied looping, and why pure outcome PPO gains +30 to +39 Elo through endgame steering.
+2. **[Mechanistic Interpretability](writeups/02-interpretability.md)** examines single-variable controlled checkpoints: how Muon prevents boundary rank collapse, emergent 2D chess geometry in learned attention biases, algorithmic phases across loops, blunder causal patching, and how those diagnoses predicted feed-forward LoRA relaxation.
+3. **[Compression and Representation](writeups/03-compression-and-knowledge.md)** investigates how far chess compresses in bits and lookahead: the universal INT6 lossless floor, 11.7× to 20.5× parameter leverage from combining looping with one-ply lookahead, a 3-seed ensemble proof that 1M is capacity-bound, difficulty-controlled Foresight vs. Recognition across 270× scale, and anti-nested endgame failure cases.
+4. **[Reproducibility Guide](writeups/04-reproducibility.md)** documents environment setup, dataset sharding, BT4 teacher labeling, training recipes, arena calibration, and figure regeneration.
 
 ## Quickstart
 
-### Install
+Install dependencies with `uv` (add `--extra ui` for the optional pygame-ce board):
 
 ```sh
-uv sync                  # core: inference, UCI engine, puzzles, arena, training
-uv sync --extra ui       # optional: pygame-ce interactive GUI
+uv sync
+uv sync --extra ui
 ```
 
-### Download `v0.1.0` checkpoints
+List and download the `v0.1.0` checkpoints:
 
 ```sh
-# List all 11 curated models, metrics, and sizes
 uv run python scripts/download_models.py --list
-
-# Fetch the flagship frontier suite (or pick individual IDs like `lp-8x4r` or `lp1m-4x160x8`)
 uv run python scripts/download_models.py --group frontier
 ```
 
-*(See [MODELS.md](MODELS.md) for the complete model catalog, controlled interpretability pairs, SHA-256 checksums, and GitHub Releases / Hugging Face Hub mirrors.)*
-
-### Play as a UCI engine (CuteChess, En Croissant, BanksiaGUI, lichess-bot)
+Run any model as a standard Universal Chess Interface (UCI) engine in CuteChess, En Croissant, BanksiaGUI, or lichess-bot, or play against it in the local GUI:
 
 ```sh
-uv run chess-uci --model lp-8x4r --device cpu
-uv run chess-uci --model lp1m-4x160x8 --device cpu --top-k 3   # strict <1M with 1-ply value rerank
+uv run chess-uci --model lp1m-4x160x8 --device cpu
+uv run chess-uci --model lp1m-4x160x8 --device cpu --top-k 3
+uv run --extra ui chess-play --black transformer:model=lp1m-4x160x8,device=cpu
 ```
 
-### Play in the interactive GUI
-
-```sh
-uv run --extra ui chess-play --black transformer:model=lp-8x4r,device=cpu
-```
-
-### Reproduce the DeepMind 10,000-puzzle benchmark
+Reproduce the DeepMind 10,000-puzzle benchmark or run a calibrated arena match against Stockfish:
 
 ```sh
 uv run python scripts/download_puzzles.py
-uv run chess-puzzles transformer:model=lp-8x4r,device=cpu
-uv run chess-puzzles transformer:model=lp1m-4x160x8,top_k=3,device=cpu
-```
-
-### Run an arena match against Stockfish
-
-```sh
-uv run chess-arena transformer:model=lp-8x4r,device=cpu stockfish:skill=8 \
+uv run chess-puzzles transformer:model=lp1m-4x160x8,device=cpu
+uv run chess-arena transformer:model=lp1m-4x160x8,device=cpu stockfish:skill=8 \
     --book data/books/lichess-p10-14-300.epd --openings 40 --seed 0 \
     --movetime 0.05 --anchor stockfish:skill=8 --anchor-rating 2200
 ```
 
----
-
-## Documentation & Layout
-
-- **[MODELS.md](MODELS.md)** — `v0.1.0` model zoo, exact architectures, controlled interpretability pairs, checksums, and hosting details.
-- **[writeups/01-scaling-and-looping.md](writeups/01-scaling-and-looping.md)** — Parameter frontier, BT4 teacher distillation, weight-tied looping + relaxed sharing, sub-1M scaling, DAgger, and Elo calibration.
-- **[writeups/02-interpretability.md](writeups/02-interpretability.md)** — Weight anatomy (AdamW vs. Muon, 2D chess geometry, relaxed deltas), looping dynamics, concept probes, blunder autopsy, causal patching, and sub-1M stability diagnosis.
-- **[writeups/03-reproducibility.md](writeups/03-reproducibility.md)** — End-to-end training & evaluation guide (Lichess Eval DB sharding, BT4 labeling, Muon training, arena calibration).
+## Repository Layout
 
 ```text
-├── models/manifest.json          machine-readable v0.1.0 checkpoint catalog + SHA-256 hashes
-├── writeups/                     public technical essays & reproducibility guide
+├── figures/                      publication figures (PNG, SVG, PDF)
+├── models/manifest.json          machine-readable checkpoint catalog and SHA-256 hashes
+├── writeups/                     technical essays and reproducibility guide
 ├── data/books/                   committed CC0 300-position balanced opening book
-├── scripts/                      model & puzzle download helpers
+├── scripts/                      checkpoint and puzzle download helpers
 ├── src/chess_platform/
-│   ├── nn/                       64-square Policy+Value transformer, move codec, Lc0/BT4 loader
+│   ├── nn/                       64-square Policy+Value transformer, move codec, Lc0 loader
 │   ├── engines/                  Engine protocol, TransformerBot, Lc0Bot, UCI client, registry
 │   ├── uci_server.py             `chess-uci` standard UCI server
-│   ├── eval/                     DeepMind 10k-puzzle benchmark & Stockfish game auditor
-│   ├── arena/                    parallel round-robin runner & Bradley-Terry Elo fitter
+│   ├── eval/                     DeepMind 10k-puzzle benchmark and Stockfish game auditor
+│   ├── arena/                    parallel round-robin runner and Bradley-Terry Elo fitter
 │   ├── train/                    Eval DB sharder, BT4 labeler, DAgger, Muon trainer
 │   └── ui/                       optional pygame-ce interactive board
-└── tests/                        pytest suite (Stockfish tests skip cleanly if absent)
+└── tests/                        pytest suite (Stockfish tests skip when binary is absent)
 ```
 
----
+## License and Provenance
 
-## License & Provenance
-
-- **Code:** GPL-3.0-or-later (see [LICENSE](LICENSE)), matching [python-chess](https://github.com/niklasf/python-chess). Piece SVGs are Colin M. L. Burnett's set as bundled in `python-chess`.
-- **Training data:** Positions and Stockfish evaluations come from the [Lichess Cloud Eval DB](https://database.lichess.org/#evals) (CC0). Every training shard strictly excludes all 10,000 DeepMind test puzzle positions and their full source PGNs.
-- **Distillation teacher:** BT4-distilled checkpoints (`ab-*`, `lp*`, `sz-*`) use policy/WDL targets from Leela Chess Zero's open-weights `BT4-1024x15x32h-swa-6147500-policytune-332` network (`tx-9m-teacher-c2`, `tx-1m-deep-8h`, and `tx-1m-deep-8h-muon` are trained purely on Stockfish d20+ Lichess Eval DB labels).
+Code is released under GPL-3.0-or-later (see [LICENSE](LICENSE)), matching [python-chess](https://github.com/niklasf/python-chess). Piece SVGs are Colin M. L. Burnett's set as bundled in `python-chess`. Training positions and Stockfish evaluations come from the [Lichess Cloud Eval DB](https://database.lichess.org/#evals) (CC0), with every DeepMind test puzzle position and its full source PGN strictly excluded. BT4-distilled checkpoints use soft policy and Win-Draw-Loss (WDL) targets from Leela Chess Zero's open-weights `BT4-1024x15x32h-swa-6147500-policytune-332` network, while `tx-9m-teacher-c2`, `tx-1m-deep-8h`, and `tx-1m-deep-8h-muon` train purely on Stockfish depth-20+ evaluations.
