@@ -114,6 +114,10 @@ def _undo_double_push(planes: list[int], root: chess.Board, mover: chess.Color) 
     return planes
 
 
+_START_BOARD = chess.Board()
+_START_WHITE_PLANES = tuple(_board_planes(_START_BOARD, chess.WHITE))
+
+
 def encode_planes(board: chess.Board, fill: str = "fen_only") -> tuple[np.ndarray, np.ndarray]:
     """(masks uint64[112], values float32[112]) for the current position of `board`,
     with history from its move stack (classical 112-plane format)."""
@@ -123,41 +127,55 @@ def encode_planes(board: chess.Board, fill: str = "fen_only") -> tuple[np.ndarra
     masks = [0] * N_PLANES
     values = np.ones(N_PLANES, dtype=np.float32)
 
-    # Positions newest first, with how often each occurred earlier in the game.
-    b = board.copy(stack=True)
-    history: list[chess.Board] = [b.copy(stack=False)]
-    while b.move_stack and len(history) < N_HISTORY:
-        b.pop()
-        history.append(b.copy(stack=False))
-    # Repetition counts need the whole game, not just the last 8 positions.
-    game = board.copy(stack=True)
-    seen: list = []
-    while True:
-        seen.append(game._transposition_key())
-        if not game.move_stack:
-            break
-        game.pop()
-    seen.reverse()  # oldest first; seen[-1] is the current position
-    n_game = len(seen)
-
-    for i, h in enumerate(history):
-        pos_index = n_game - 1 - i
-        planes = _board_planes(h, mover)
+    if not board.move_stack:
+        # Fast path for single-position FENs / Eval DB records: zero board copies.
+        planes = _board_planes(board, mover)
         for j in range(12):
-            masks[i * 13 + j] = planes[j]
-        if seen[pos_index] in seen[:pos_index]:
-            masks[i * 13 + 12] = _M64
-
-    if len(history) < N_HISTORY and fill == "fen_only":
-        root = history[-1]
-        if root.board_fen() != chess.STARTING_BOARD_FEN or root.turn != chess.WHITE:
-            planes = _board_planes(root, mover)
-            # lc0 keeps a FEN's en passant square whether or not a capture is legal.
-            if root.ep_square is not None:
-                planes = _undo_double_push(planes, root, mover)
-            for i in range(len(history), N_HISTORY):
+            masks[j] = planes[j]
+        if fill == "fen_only" and (mover == chess.BLACK or tuple(planes) != _START_WHITE_PLANES):
+            hist_planes = (
+                _undo_double_push(planes, board, mover) if board.ep_square is not None else planes
+            )
+            for i in range(1, N_HISTORY):
+                base = i * 13
                 for j in range(12):
-                    masks[i * 13 + j] = planes[j]
+                    masks[base + j] = hist_planes[j]
+    else:
+        # Positions newest first, with how often each occurred earlier in the game.
+        b = board.copy(stack=True)
+        history: list[chess.Board] = [b.copy(stack=False)]
+        while b.move_stack and len(history) < N_HISTORY:
+            b.pop()
+            history.append(b.copy(stack=False))
+        # Repetition counts need the whole game, not just the last 8 positions.
+        game = board.copy(stack=True)
+        seen: list = []
+        while True:
+            seen.append(game._transposition_key())
+            if not game.move_stack:
+                break
+            game.pop()
+        seen.reverse()  # oldest first; seen[-1] is the current position
+        n_game = len(seen)
+
+        for i, h in enumerate(history):
+            pos_index = n_game - 1 - i
+            planes = _board_planes(h, mover)
+            for j in range(12):
+                masks[i * 13 + j] = planes[j]
+            if seen[pos_index] in seen[:pos_index]:
+                masks[i * 13 + 12] = _M64
+
+        if len(history) < N_HISTORY and fill == "fen_only":
+            root = history[-1]
+            if root.board_fen() != chess.STARTING_BOARD_FEN or root.turn != chess.WHITE:
+                planes = _board_planes(root, mover)
+                # lc0 keeps a FEN's en passant square whether or not a capture is legal.
+                if root.ep_square is not None:
+                    planes = _undo_double_push(planes, root, mover)
+                for i in range(len(history), N_HISTORY):
+                    for j in range(12):
+                        masks[i * 13 + j] = planes[j]
 
     them = not mover
     if board.has_queenside_castling_rights(mover):

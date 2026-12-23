@@ -29,7 +29,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import time
+from collections.abc import Callable
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -95,6 +97,12 @@ def encode_records(records: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndar
     return masks, values, lc0, ours
 
 
+def _worker_init() -> None:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    os.nice(10)
+
+
 def _encode_chunk(args: tuple[str, int, int]) -> tuple[int, tuple]:
     path, start, stop = args
     shard = np.memmap(path, dtype=RECORD_DTYPE, mode="r")
@@ -141,21 +149,48 @@ def label_file(
     *,
     chunk: int = 2048,
     max_rows: int | None = None,
+    stop_check: Callable[[], bool] | None = None,
 ) -> int:
-    """Label every record of `src` into `dst` (written as `dst.tmp`, then renamed)."""
+    """Label every record of `src` into `dst` (resumable via `dst.tmp` + `dst.done`)."""
     n = src.stat().st_size // RECORD_DTYPE.itemsize
     if max_rows is not None:
         n = min(n, max_rows)
     tmp = dst.with_suffix(dst.suffix + ".tmp")
-    out = np.lib.format.open_memmap(tmp, mode="w+", dtype=LABEL_DTYPE, shape=(n,))
-    jobs = [(str(src), s, min(s + chunk, n)) for s in range(0, n, chunk)]
+    prog = dst.with_suffix(dst.suffix + ".done")
+    start_row = 0
+    out = None
+    if tmp.exists() and prog.exists():
+        try:
+            saved = int(prog.read_text().strip())
+            cand = np.lib.format.open_memmap(tmp, mode="r+")
+            if cand.dtype == LABEL_DTYPE and cand.shape == (n,) and 0 <= saved <= n:
+                start_row = saved
+                out = cand
+                print(f"  {src.name}: resuming from {start_row:,}/{n:,}", flush=True)
+        except Exception:
+            out = None
+            start_row = 0
+    if out is None:
+        out = np.lib.format.open_memmap(tmp, mode="w+", dtype=LABEL_DTYPE, shape=(n,))
+    jobs = [(str(src), s, min(s + chunk, n)) for s in range(start_row, n, chunk)]
     t0 = time.time()
-    done = 0
+    done = start_row
     for start, enc in pool.imap(_encode_chunk, jobs):
         out[start : start + len(enc[0])] = label_batch(model, device, *enc)
-        done += len(enc[0])
-        if done % (chunk * 100) < chunk or done == n:
-            rate = done / max(time.time() - t0, 1e-9)
+        done = start + len(enc[0])
+        if stop_check is not None and stop_check():
+            out.flush()
+            del out
+            prog.write_text(f"{done}\n")
+            print(
+                f"  {src.name}: paused cleanly at {done:,}/{n:,} ({tmp.name})",
+                flush=True,
+            )
+            return done
+        if (done - start_row) % (chunk * 100) < chunk or done == n:
+            out.flush()
+            prog.write_text(f"{done}\n")
+            rate = (done - start_row) / max(time.time() - t0, 1e-9)
             eta = (n - done) / max(rate, 1e-9)
             print(
                 f"  {src.name}: {done:,}/{n:,}  {rate:,.0f} pos/s  eta {eta / 60:.0f} min",
@@ -164,6 +199,7 @@ def label_file(
     out.flush()
     del out
     os.replace(tmp, dst)
+    prog.unlink(missing_ok=True)
     return n
 
 
@@ -276,25 +312,49 @@ def main(argv: list[str] | None = None) -> int:
 
     torch.set_num_threads(1)
     device = torch.device(args.device)
+    stop_requested = False
+
+    def _request_stop(signum, _frame) -> None:
+        nonlocal stop_requested
+        if not stop_requested:
+            stop_requested = True
+            os.write(2, f"signal {signum}: pausing after current batch\n".encode())
+
+    old_handlers = {}
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        old_handlers[sig] = signal.signal(sig, _request_stop)
+
     ctx = get_context("spawn")
-    with ctx.Pool(args.workers, initializer=os.nice, initargs=(0,)) as pool:
-        model = load_lc0_npz(args.weights).to(device).eval()
-        if not args.no_compile and device.type == "cuda":
-            model = torch.compile(model, dynamic=True)
-        for f in todo:
-            t0 = time.time()
-            n = label_file(
-                args.data / f,
-                args.out / (f + ".npy"),
-                model,
-                device,
-                pool,
-                chunk=args.chunk,
-                max_rows=args.max_rows,
-            )
-            out_meta["files"][f] = n
-            meta_path.write_text(json.dumps(out_meta, indent=2) + "\n")
-            print(f"{f}: {n:,} rows in {(time.time() - t0) / 60:.1f} min", flush=True)
+    try:
+        with ctx.Pool(args.workers, initializer=_worker_init) as pool:
+            model = load_lc0_npz(args.weights).to(device).eval()
+            if not args.no_compile and device.type == "cuda":
+                model = torch.compile(model, dynamic=True)
+            for f in todo:
+                if stop_requested:
+                    break
+                t0 = time.time()
+                dst = args.out / (f + ".npy")
+                n = label_file(
+                    args.data / f,
+                    dst,
+                    model,
+                    device,
+                    pool,
+                    chunk=args.chunk,
+                    max_rows=args.max_rows,
+                    stop_check=lambda: stop_requested,
+                )
+                if not dst.exists():
+                    break
+                out_meta["files"][f] = n
+                meta_path.write_text(json.dumps(out_meta, indent=2) + "\n")
+                print(f"{f}: {n:,} rows in {(time.time() - t0) / 60:.1f} min", flush=True)
+    finally:
+        for sig, handler in old_handlers.items():
+            signal.signal(sig, handler)
+    if stop_requested:
+        print("paused cleanly; re-run the same command to resume", flush=True)
     return 0
 
 

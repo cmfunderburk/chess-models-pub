@@ -65,7 +65,25 @@ def make_engine(spec: str) -> Engine:
         fixed = _pop_limits(params)
         return UciEngine(path, options=dict(params), fixed_limits=fixed)
     if name == "transformer":
-        _check_keys(spec, params, {"path", "model", "device", "top_k", "loops", "bf16"})
+        _check_keys(
+            spec,
+            params,
+            {
+                "path",
+                "model",
+                "device",
+                "top_k",
+                "loops",
+                "bf16",
+                "q_blend",
+                "q_top_k",
+                "gate",
+                "beta",
+                "nodes",
+                "c_puct",
+                "int8_cpu",
+            },
+        )
         raw_path = params.get("path") or params.get("model")
         if not raw_path:
             raise ValueError(f"{spec!r}: transformer engines need path=... (or model=<id>)")
@@ -77,6 +95,13 @@ def make_engine(spec: str) -> Engine:
             top_k=int(params.get("top_k", 0)),
             loops=_int(params.get("loops")),
             bf16=params.get("bf16", "1") not in {"0", "false", "no"},
+            q_blend=float(params.get("q_blend", 0.0)),
+            q_top_k=int(params.get("q_top_k", 0)),
+            gate=float(params.get("gate", 0.0)),
+            beta=float(params.get("beta", 0.0)),
+            nodes=int(params.get("nodes", 0)),
+            c_puct=float(params.get("c_puct", 1.5)),
+            int8_cpu=params.get("int8_cpu", "0") not in {"0", "false", "no"},
         )
     if name == "lc0":
         _check_keys(spec, params, {"path", "device", "top_k", "history"})

@@ -156,3 +156,47 @@ def test_label_shards_and_train(tmp_path: Path):
     )
     assert {"val_t_pol_loss", "val_t_top1", "val_t_mae"} <= metrics.keys()
     assert metrics["val_sel_loss"] == pytest.approx(metrics["val_t_pol_loss"])
+
+
+def test_label_file_mid_shard_pause_and_resume(tmp_path: Path):
+    recs = np.stack([_record(f) for f in (FENS[:6] * 5)])  # 30 records
+    src = tmp_path / "shard-00000.bin"
+    recs.tofile(src)
+    dst_full = tmp_path / "full.npy"
+    dst_res = tmp_path / "resumed.npy"
+
+    n_full = bl.label_file(
+        src, dst_full, FakeTeacher(), torch.device("cpu"), SerialPool(), chunk=8
+    )
+    assert n_full == len(recs)
+
+    calls = 0
+
+    def stop_after_two() -> bool:
+        nonlocal calls
+        calls += 1
+        return calls >= 2
+
+    paused_at = bl.label_file(
+        src,
+        dst_res,
+        FakeTeacher(),
+        torch.device("cpu"),
+        SerialPool(),
+        chunk=8,
+        stop_check=stop_after_two,
+    )
+    assert paused_at == 16
+    assert not dst_res.exists()
+    assert dst_res.with_suffix(".npy.tmp").exists()
+    assert dst_res.with_suffix(".npy.done").exists()
+
+    n_done = bl.label_file(
+        src, dst_res, FakeTeacher(), torch.device("cpu"), SerialPool(), chunk=8
+    )
+    assert n_done == len(recs)
+    assert dst_res.exists()
+    assert not dst_res.with_suffix(".npy.tmp").exists()
+    assert not dst_res.with_suffix(".npy.done").exists()
+    np.testing.assert_array_equal(np.load(dst_full), np.load(dst_res))
+

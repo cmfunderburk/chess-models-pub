@@ -46,6 +46,32 @@ from .moves import (
 
 FORMAT = "chess-platform/transformer/1"
 RECALL_MODES = ("none", "add", "concat")
+SMOLGEN_POOLS = ("flatten", "avg")
+VALUE_BIN_MODES = ("linear", "logit")
+LOGIT_BIN_SCALE = 4.0
+
+
+def warp_wp(y: torch.Tensor, mode: str = "linear") -> torch.Tensor:
+    """Map win probability in [0, 1] into HL-Gauss bin space [0, 1]."""
+    yf = y.float()
+    if mode == "linear":
+        return yf
+    if mode == "logit":
+        p = yf.clamp(1e-5, 1.0 - 1e-5)
+        z = torch.log(p / (1.0 - p))
+        return 0.5 + 0.5 * torch.tanh(z / LOGIT_BIN_SCALE)
+    raise ValueError(f"unknown value_bin_mode {mode!r}; expected one of {VALUE_BIN_MODES}")
+
+
+def unwarp_wp(u: torch.Tensor, mode: str = "linear") -> torch.Tensor:
+    """Inverse of `warp_wp`: map bin coordinate u in (0, 1) back to win probability."""
+    uf = u.float()
+    if mode == "linear":
+        return uf
+    if mode == "logit":
+        x = (2.0 * uf - 1.0).clamp(-1.0 + 1e-6, 1.0 - 1e-6)
+        return torch.sigmoid(LOGIT_BIN_SCALE * torch.atanh(x))
+    raise ValueError(f"unknown value_bin_mode {mode!r}; expected one of {VALUE_BIN_MODES}")
 
 
 @dataclass(frozen=True)
@@ -77,10 +103,16 @@ class TransformerConfig:
     d_ff: int = 192
     d_pol: int = 64
     value_bins: int = 64
-    smolgen_dim: int = 0  # >0 enables Lc0-style Smolgen (e.g. 32)
+    value_bin_mode: str = "linear"  # "linear" on [0, 1] or "logit" (higher tail resolution)
+    val_queries: int = 1  # >1 enables multi-head attention value pooling
+    smolgen_dim: int = 0  # >0 enables Lc0-style Smolgen / Chessformer GAB (e.g. 32, 64)
     smolgen_compress: int = 8
     smolgen_gen: int = 24
+    smolgen_pool: str = "flatten"  # "flatten" (Lc0) or "avg" (Chessformer avg-pool GAB)
     use_reply_head: bool = True
+    use_wdl_head: bool = False  # training-only auxiliary 3-class WDL head
+    use_q_head: bool = False  # factored 64x64 + underpromo action-value Q(s, a) head
+    residual_decay: bool = False  # learnable per-step per-channel residual decay (init 1.0)
     dropout: float = 0.0
 
     def __post_init__(self) -> None:
@@ -94,6 +126,18 @@ class TransformerConfig:
             raise ValueError("n_prelude and n_coda must be >= 0")
         if self.recall not in RECALL_MODES:
             raise ValueError(f"recall must be one of {RECALL_MODES}, got {self.recall!r}")
+        if self.smolgen_pool not in SMOLGEN_POOLS:
+            raise ValueError(
+                f"smolgen_pool must be one of {SMOLGEN_POOLS}, got {self.smolgen_pool!r}"
+            )
+        if self.value_bin_mode not in VALUE_BIN_MODES:
+            raise ValueError(
+                f"value_bin_mode must be one of {VALUE_BIN_MODES}, got {self.value_bin_mode!r}"
+            )
+        if self.val_queries < 1 or self.d_model % self.val_queries != 0:
+            raise ValueError(
+                f"val_queries ({self.val_queries}) must be >= 1 and divide d_model ({self.d_model})"
+            )
         if self.schedule:
             object.__setattr__(self, "schedule", tuple(int(i) for i in self.schedule))
             if self.n_loops != 1 or self.n_prelude or self.n_coda or self.recall != "none":
@@ -136,21 +180,29 @@ def _make_rel_2d_index() -> torch.Tensor:
 
 
 class SmolgenLayer(nn.Module):
-    """Per-layer Lc0 Smolgen head generating dynamic [B, n_heads, 64, 64] attention bias."""
+    """Per-layer Lc0 Smolgen / Chessformer GAB head generating [B, n_heads, 64, 64] bias."""
 
     def __init__(self, cfg: TransformerConfig):
         super().__init__()
         self.n_heads = cfg.n_heads
         self.gen = cfg.smolgen_gen
-        self.compress = nn.Linear(cfg.d_model, cfg.smolgen_compress, bias=False)
-        self.fc1 = nn.Linear(64 * cfg.smolgen_compress, cfg.smolgen_dim)
+        self.pool = cfg.smolgen_pool
+        if self.pool == "avg":
+            self.compress = None
+            self.fc1 = nn.Linear(cfg.d_model, cfg.smolgen_dim)
+        else:
+            self.compress = nn.Linear(cfg.d_model, cfg.smolgen_compress, bias=False)
+            self.fc1 = nn.Linear(64 * cfg.smolgen_compress, cfg.smolgen_dim)
         self.norm1 = nn.RMSNorm(cfg.smolgen_dim)
         self.fc2 = nn.Linear(cfg.smolgen_dim, cfg.n_heads * cfg.smolgen_gen)
         self.norm2 = nn.RMSNorm(cfg.smolgen_gen)
 
     def forward(self, x: torch.Tensor, shared_out: nn.Linear) -> torch.Tensor:
         b = x.shape[0]
-        h = self.compress(x).reshape(b, -1)
+        if self.compress is None:
+            h = x.mean(dim=1)
+        else:
+            h = self.compress(x).reshape(b, -1)
         h = self.norm1(F.silu(self.fc1(h)))
         h = self.norm2(F.silu(self.fc2(h)).view(b, self.n_heads, self.gen))
         return shared_out(h).view(b, self.n_heads, 64, 64)
@@ -275,8 +327,11 @@ class ChessTransformer(nn.Module):
         self.register_buffer("up_to", torch.from_numpy(UNDERPROMO_TO), persistent=False)
         self.register_buffer("up_file", torch.from_numpy(UNDERPROMO_TO_FILE), persistent=False)
         self.register_buffer("up_kind", torch.from_numpy(UNDERPROMO_KIND), persistent=False)
-        centers = (torch.arange(c.value_bins, dtype=torch.float32) + 0.5) / c.value_bins
-        self.register_buffer("bin_centers", centers, persistent=False)
+        u_centers = (torch.arange(c.value_bins, dtype=torch.float32) + 0.5) / c.value_bins
+        self.register_buffer("u_centers", u_centers, persistent=False)
+        self.register_buffer(
+            "bin_centers", unwarp_wp(u_centers, c.value_bin_mode), persistent=False
+        )
 
         # Backbone
         self.smolgen_out = (
@@ -297,6 +352,11 @@ class ChessTransformer(nn.Module):
             if c.schedule and c.loop_emb
             else None
         )
+        self.step_decay = (
+            nn.Parameter(torch.ones(c.effective_depth, 1, c.d_model))
+            if c.residual_decay
+            else None
+        )
         self.recall_norm = nn.RMSNorm(c.d_model) if c.recall == "add" else None
         self.recall_adapter = (
             nn.Linear(2 * c.d_model, c.d_model, bias=False) if c.recall == "concat" else None
@@ -310,12 +370,26 @@ class ChessTransformer(nn.Module):
         self._pol_scale = c.d_pol**-0.5
 
         # Attention-pooled HL-Gauss Value Head
-        self.val_pool = nn.Linear(c.d_model, 1, bias=False)
+        self.val_pool = nn.Linear(c.d_model, c.val_queries, bias=False)
+        self.val_proj = (
+            nn.Linear(c.d_model, c.d_model, bias=False) if c.val_queries > 1 else None
+        )
         self.val_head = nn.Sequential(
             nn.Linear(c.d_model, c.d_model),
             nn.SiLU(),
             nn.Linear(c.d_model, c.value_bins),
         )
+        self.wdl_head = nn.Linear(c.d_model, 3) if c.use_wdl_head else None
+
+        # Optional Factored Action-Value Q(s, a) Head (4096 base + 72 underpromotions = 4168)
+        if c.use_q_head:
+            self.q_q = nn.Linear(c.d_model, c.d_pol, bias=False)
+            self.q_k = nn.Linear(c.d_model, c.d_pol, bias=False)
+            self.q_promo = nn.Linear(c.d_pol, 3, bias=True)
+        else:
+            self.q_q = None
+            self.q_k = None
+            self.q_promo = None
 
         # Optional Auxiliary Opponent-Reply Head (training only)
         if c.use_reply_head:
@@ -388,27 +462,41 @@ class ChessTransformer(nn.Module):
         flags: torch.Tensor,
         *,
         return_reply: bool = False,
+        return_aux: bool = False,
         loops: int | None = None,
         detach_value_trunk: bool = False,
-    ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        detach_q_trunk: bool = False,
+    ) -> (
+        tuple[torch.Tensor, torch.Tensor]
+        | tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+        | tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]
+    ):
         """Forward pass.
 
-        Returns `(policy_logits [B, 4168], value_logits [B, value_bins])`, or a 3-tuple
-        with `reply_logits [B, 4096]` when `return_reply=True`.
+        Returns `(policy_logits [B, 4168], value_logits [B, value_bins])`, a 3-tuple with
+        `reply_logits [B, 4096]` when `return_reply=True`, or `(policy, value, aux_dict)`
+        when `return_aux=True` (containing enabled `"reply"`, `"wdl"`, and/or `"q"` logits).
         """
         x = self._embed(board, flags)
+        step_idx = 0
         for blk in self.prelude:
+            if self.step_decay is not None:
+                x = x * self.step_decay[min(step_idx, self.step_decay.shape[0] - 1)]
             x = self._block(blk, x)
+            step_idx += 1
 
         if self.cfg.schedule:
             if loops is not None:
                 raise ValueError("loops override is not supported with a block schedule")
             seen = [0] * len(self.blocks)
             for step, blk_idx in enumerate(self.cfg.schedule):
+                if self.step_decay is not None:
+                    x = x * self.step_decay[min(step_idx, self.step_decay.shape[0] - 1)]
                 if self.step_emb is not None:
                     x = x + self.step_emb[step]
                 x = self._block(self.blocks[blk_idx], x, seen[blk_idx])
                 seen[blk_idx] += 1
+                step_idx += 1
             n_loops = 0  # the schedule replaces the core loop below
         else:
             n_loops = self.cfg.n_loops if loops is None else loops
@@ -426,10 +514,16 @@ class ChessTransformer(nn.Module):
                 emb_idx = min(loop_idx, self.loop_emb.shape[0] - 1)
                 x = x + self.loop_emb[emb_idx]
             for blk in self.blocks:
+                if self.step_decay is not None:
+                    x = x * self.step_decay[min(step_idx, self.step_decay.shape[0] - 1)]
                 x = self._block(blk, x, loop_idx)
+                step_idx += 1
 
         for blk in self.coda:
+            if self.step_decay is not None:
+                x = x * self.step_decay[min(step_idx, self.step_decay.shape[0] - 1)]
             x = self._block(blk, x)
+            step_idx += 1
         h = self.norm_out(x)
 
         # Policy head
@@ -440,11 +534,39 @@ class ChessTransformer(nn.Module):
         underpromo = base[:, self.up_from, self.up_to] + promo_bias[:, self.up_file, self.up_kind]
         policy_logits = torch.cat((base.reshape(h.shape[0], 4096), underpromo), dim=-1)
 
-        # Value head (attention pooling over 64 squares)
+        # Value head (single- or multi-query attention pooling over 64 squares)
         h_val = h.detach() if detach_value_trunk else h
-        pool_w = F.softmax(self.val_pool(h_val), dim=1)  # [B, 64, 1]
-        pooled = (h_val * pool_w).sum(dim=1)
+        pool_w = F.softmax(self.val_pool(h_val), dim=1)  # [B, 64, Q]
+        if self.val_proj is None:
+            pooled = (h_val * pool_w).sum(dim=1)
+        else:
+            nq = self.cfg.val_queries
+            hd = self.cfg.d_model // nq
+            val_v = self.val_proj(h_val).view(h_val.shape[0], 64, nq, hd)
+            pooled = (val_v * pool_w.unsqueeze(-1)).sum(dim=1).reshape(
+                h_val.shape[0], self.cfg.d_model
+            )
         value_logits = self.val_head(pooled)
+
+        if return_aux:
+            aux: dict[str, torch.Tensor] = {}
+            if return_reply and self.rep_q is not None and self.rep_k is not None:
+                rq = self.rep_q(h)
+                rk = self.rep_k(h)
+                aux["reply"] = (torch.matmul(rq, rk.transpose(-2, -1)) * self._pol_scale).reshape(
+                    h.shape[0], 4096
+                )
+            if self.wdl_head is not None:
+                aux["wdl"] = self.wdl_head(pooled)
+            if self.q_q is not None and self.q_k is not None and self.q_promo is not None:
+                h_q = h.detach() if detach_q_trunk else h
+                qq = self.q_q(h_q)
+                qk = self.q_k(h_q)
+                q_base = torch.matmul(qq, qk.transpose(-2, -1)) * self._pol_scale
+                q_p = self.q_promo(qk[:, 56:64, :])
+                q_up = q_base[:, self.up_from, self.up_to] + q_p[:, self.up_file, self.up_kind]
+                aux["q"] = torch.cat((q_base.reshape(h.shape[0], 4096), q_up), dim=-1)
+            return policy_logits, value_logits, aux
 
         if return_reply:
             if self.rep_q is None or self.rep_k is None:
@@ -463,12 +585,19 @@ class ChessTransformer(nn.Module):
         probs = F.softmax(value_logits.float(), dim=-1)
         return (probs * self.bin_centers).sum(dim=-1)
 
+    def expected_score_warped(self, value_logits: torch.Tensor) -> torch.Tensor:
+        """[B, value_bins] logits -> [B] expected score in bin space [0, 1] (tail-stretched)."""
+        probs = F.softmax(value_logits.float(), dim=-1)
+        return (probs * self.u_centers).sum(dim=-1)
+
 
 def count_params(model: ChessTransformer, *, inference_only: bool = False) -> int:
-    """Count trainable parameters (optionally excluding training-only reply head)."""
+    """Count trainable parameters (optionally excluding training-only reply/WDL heads)."""
     total = 0
     for name, p in model.named_parameters():
-        if inference_only and (name.startswith("rep_q.") or name.startswith("rep_k.")):
+        if inference_only and (
+            name.startswith("rep_q.") or name.startswith("rep_k.") or name.startswith("wdl_head.")
+        ):
             continue
         total += p.numel()
     return total
@@ -478,14 +607,16 @@ def hl_gauss_target(
     y: torch.Tensor,
     num_bins: int = 64,
     sigma_bins: float = 0.75,
+    mode: str = "linear",
 ) -> torch.Tensor:
-    """HL-Gauss categorical target distribution over `num_bins` uniform bins on [0, 1].
+    """HL-Gauss categorical target distribution over `num_bins` bins (linear or logit-warped).
 
     `y` is [B] win probabilities in [0, 1]. Returns [B, num_bins] probabilities summing to 1.
     """
+    u = warp_wp(y, mode)
     sigma = sigma_bins / num_bins
     edges = torch.linspace(0.0, 1.0, num_bins + 1, device=y.device, dtype=torch.float32)
-    z = (edges[None, :] - y.float()[:, None]) / (sigma * (2.0**0.5))
+    z = (edges[None, :] - u[:, None]) / (sigma * (2.0**0.5))
     cdf = 0.5 * (1.0 + torch.erf(z))
     probs = (cdf[:, 1:] - cdf[:, :-1]).clamp_min(1e-7)
     return probs / probs.sum(dim=-1, keepdim=True)
@@ -507,9 +638,15 @@ def save_checkpoint(model: ChessTransformer, path: Path, **meta: Any) -> None:
 def load_checkpoint(
     path: Path, device: str | torch.device = "cpu"
 ) -> tuple[ChessTransformer, dict[str, Any]]:
-    """Load a `ChessTransformer` checkpoint in eval mode on `device`."""
+    """Load a `ChessTransformer` checkpoint (standard or bit-packed `quant_v1`) on `device`."""
     payload = torch.load(path, map_location="cpu", weights_only=True)
-    if not isinstance(payload, dict) or payload.get("format") != FORMAT:
+    if not isinstance(payload, dict):
+        raise ValueError(f"{path} is not a {FORMAT} checkpoint")
+    if payload.get("format") == "quant_v1":
+        from .quant import load_quantized_payload
+
+        return load_quantized_payload(payload, device)
+    if payload.get("format") != FORMAT:
         raise ValueError(f"{path} is not a {FORMAT} checkpoint")
     cfg = TransformerConfig(**payload["arch"])
     model = ChessTransformer(cfg)

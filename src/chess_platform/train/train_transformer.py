@@ -27,8 +27,10 @@ import datetime as dt
 import json
 import math
 import os
+import queue
 import signal
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import asdict
@@ -40,7 +42,7 @@ import torch.nn.functional as F
 
 from ..config import DATASETS_DIR, DEFAULT_PUZZLES, MODELS_DIR, REPO_ROOT
 from ..eval.puzzles import evaluate_puzzles, load_puzzles
-from ..nn.moves import NO_MOVE, legal_moves_encoded, pack_board
+from ..nn.moves import MIRROR_MOVE_LUT, N_MOVES, NO_MOVE, legal_moves_encoded, pack_board
 from ..nn.transformer import (
     ChessTransformer,
     TransformerConfig,
@@ -50,8 +52,10 @@ from ..nn.transformer import (
     save_checkpoint,
 )
 from .bt4_labels import open_labelled
-from .data import WP_K
 from .eval_db import open_shards
+from .muon_plus import CautiousAdamW, MuonPlus
+
+WP_K = 0.00368208
 
 PRESETS: dict[str, TransformerConfig] = {
     # ~544k params: 4 unique 8H blocks looped 3x (= 12 effective layers)
@@ -117,9 +121,11 @@ def parse_schedule(text: str) -> tuple[int, ...]:
 
 
 def _decays(name: str, p: torch.Tensor) -> bool:
-    """Weight decay for matrices; not embeddings, position biases or relax_ norm/bias deltas."""
+    """Weight decay for matrices; skip embeddings, biases, step_decay, and relax norm/bias."""
     if "relax_" in name:
         return "relax_lora" in name
+    if "step_decay" in name:
+        return False
     return p.ndim >= 2 and "emb" not in name and "rel_bias" not in name
 
 
@@ -141,17 +147,27 @@ def build_optimizers(
     lr: float,
     wd: float,
     device: torch.device,
+    *,
+    muon_split: bool = False,
+    muon_polar: bool = False,
+    cautious_wd: bool = False,
 ) -> list[torch.optim.Optimizer]:
     """Return list of optimizers (single AdamW, or Muon on 2D block weights + AdamW on rest)."""
     fused = device.type == "cuda"
     if opt_name == "adamw":
+        if cautious_wd:
+            return [CautiousAdamW(param_groups(model, wd), lr=lr, betas=(0.9, 0.95), eps=1e-8)]
         return [
             torch.optim.AdamW(
                 param_groups(model, wd), lr=lr, betas=(0.9, 0.95), eps=1e-8, fused=fused
             )
         ]
     if opt_name == "muon":
-        muon_params, adam_decay, adam_no_decay = [], [], []
+        use_muon_plus = muon_split or muon_polar or cautious_wd
+        muon_qkv: list[torch.nn.Parameter] = []
+        muon_w12: list[torch.nn.Parameter] = []
+        muon_other: list[torch.nn.Parameter] = []
+        adam_decay, adam_no_decay = [], []
         for name, p in model.named_parameters():
             if not p.requires_grad:
                 continue
@@ -164,16 +180,44 @@ def build_optimizers(
                 and "relax_" not in name  # low-rank / per-visit deltas stay on AdamW
             )
             if is_hidden_2d:
-                muon_params.append(p)
+                if muon_split and name.endswith(".qkv.weight"):
+                    muon_qkv.append(p)
+                elif muon_split and name.endswith(".w12.weight"):
+                    muon_w12.append(p)
+                else:
+                    muon_other.append(p)
             elif _decays(name, p):
                 adam_decay.append(p)
             else:
                 adam_no_decay.append(p)
         opts: list[torch.optim.Optimizer] = []
-        if muon_params:
+        if use_muon_plus:
+            muon_groups = [
+                g
+                for g in (
+                    {"params": muon_qkv, "split_chunks": 3},
+                    {"params": muon_w12, "split_chunks": 2},
+                    {"params": muon_other, "split_chunks": 1},
+                )
+                if g["params"]
+            ]
+            if muon_groups:
+                opts.append(
+                    MuonPlus(
+                        muon_groups,
+                        lr=lr,
+                        weight_decay=wd,
+                        momentum=0.95,
+                        nesterov=True,
+                        adjust_lr_fn="match_rms_adamw",
+                        polar_express=muon_polar,
+                        cautious_wd=cautious_wd,
+                    )
+                )
+        elif muon_other:
             opts.append(
                 torch.optim.Muon(
-                    muon_params,
+                    muon_other,
                     lr=lr,
                     weight_decay=wd,
                     momentum=0.95,
@@ -190,11 +234,78 @@ def build_optimizers(
             if g["params"]
         ]
         if adam_groups:
-            opts.append(
-                torch.optim.AdamW(adam_groups, lr=lr, betas=(0.9, 0.95), eps=1e-8, fused=fused)
-            )
+            if cautious_wd:
+                opts.append(CautiousAdamW(adam_groups, lr=lr, betas=(0.9, 0.95), eps=1e-8))
+            else:
+                opts.append(
+                    torch.optim.AdamW(adam_groups, lr=lr, betas=(0.9, 0.95), eps=1e-8, fused=fused)
+                )
         return opts
     raise ValueError(f"unknown optimizer {opt_name!r}; expected 'adamw' or 'muon'")
+
+
+def parse_shard_spec(spec: str) -> list[int]:
+    """Parse shard ranges like `'0-9'` or `'0-4,8-9'` into sorted unique shard IDs."""
+    out: list[int] = []
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo_s, hi_s = part.split("-", 1)
+            out.extend(range(int(lo_s), int(hi_s) + 1))
+        else:
+            out.append(int(part))
+    return sorted(set(out))
+
+
+def apply_hflip_tensors(
+    board: torch.Tensor,
+    flags: torch.Tensor,
+    moves: torch.Tensor,
+    reply: torch.Tensor,
+    teacher: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None,
+    lut_t: torch.Tensor,
+    prob: float,
+    rng: np.random.Generator,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None,
+]:
+    """Randomly horizontally mirror (`sq ^ 7`) castling-free rows in a training batch."""
+    if prob <= 0.0:
+        return board, flags, moves, reply, teacher
+    bs = board.shape[0]
+    drawn = torch.from_numpy(rng.random(bs) < prob).to(board.device)
+    mask = ((flags & 0x0F) == 0) & drawn
+    if not bool(mask.any()):
+        return board, flags, moves, reply, teacher
+
+    # Board: nibble-swap every byte and reverse the 4 bytes within each rank
+    swapped = ((board & 0x0F) << 4) | (board >> 4)
+    m_board = swapped.view(bs, 8, 4).flip(-1).reshape(bs, 32)
+    board = torch.where(mask[:, None], m_board, board)
+
+    # Flags: castling bits are 0 on masked rows; flip legal EP file (0..7 -> 7..0)
+    ep = flags >> 4
+    m_flags = torch.where(ep < 8, ((7 - ep) << 4).to(torch.uint8), flags)
+    flags = torch.where(mask, m_flags, flags)
+
+    def _map_idx(idx: torch.Tensor) -> torch.Tensor:
+        valid = (idx >= 0) & (idx < N_MOVES)
+        mapped = lut_t[idx.clamp(0, N_MOVES - 1)]
+        return torch.where(valid, mapped, idx)
+
+    moves = torch.where(mask[:, None], _map_idx(moves), moves)
+    reply = torch.where(mask, _map_idx(reply), reply)
+    if teacher is not None:
+        t_moves, t_probs, t_wdl = teacher
+        t_moves = torch.where(mask[:, None], _map_idx(t_moves), t_moves)
+        teacher = (t_moves, t_probs, t_wdl)
+    return board, flags, moves, reply, teacher
 
 
 def compute_losses(
@@ -208,47 +319,83 @@ def compute_losses(
     multipv_tau: float = 0.02,
     value_weight: float = 0.5,
     reply_weight: float = 0.25,
+    wdl_weight: float = 0.0,
+    q_weight: float = 0.0,
     loops: int | None = None,
     teacher: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     teacher_policy: float = 0.0,
     teacher_value: float = 0.0,
+    teacher_disagree_sf: float = 0.0,
+    teacher_disagree_margin: float = 0.04,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Compute `(total_loss, policy_loss, value_loss, reply_loss)` for one batch.
 
     `teacher` is `(t_moves, t_probs, t_wdl)` from `_teacher_tensors`, mixed in with weights
-    `teacher_policy` and `teacher_value` (see the module docstring)."""
+    `teacher_policy` and `teacher_value`. When `teacher_disagree_sf > 0`, rows where the
+    teacher's top-1 move is not within `teacher_disagree_margin` win probability of
+    Stockfish's best move reduce the teacher share by `teacher_disagree_sf` in favor of
+    Stockfish MultiPV."""
     raw = getattr(model, "_orig_mod", model)
     use_reply = reply_weight > 0.0 and raw.cfg.use_reply_head
-    if use_reply:
+    use_wdl = wdl_weight > 0.0 and raw.cfg.use_wdl_head and teacher is not None
+    use_q = q_weight > 0.0 and raw.cfg.use_q_head
+    if use_wdl or use_q:
+        pol_logits, val_logits, aux = model(
+            board, flags, return_reply=use_reply, return_aux=True, loops=loops
+        )
+        rep_logits = aux.get("reply")
+        wdl_logits = aux.get("wdl")
+        q_logits = aux.get("q")
+    elif use_reply:
         pol_logits, val_logits, rep_logits = model(board, flags, return_reply=True, loops=loops)
+        wdl_logits = None
+        q_logits = None
     else:
         pol_logits, val_logits = model(board, flags, return_reply=False, loops=loops)
         rep_logits = None
+        wdl_logits = None
+        q_logits = None
 
     # Policy loss (MultiPV-weighted soft CE, collapsing to 1-hot CE on single-PV rows)
     pol_f = pol_logits.float()
+    valid_mv = moves != NO_MOVE
+    safe_mv = torch.where(valid_mv, moves, torch.zeros_like(moves))
+    wp_all = torch.sigmoid(cps.float() * WP_K)
     if multipv_tau > 0.0:
         log_p = F.log_softmax(pol_f, dim=-1)
-        valid_mv = moves != NO_MOVE
-        safe_mv = torch.where(valid_mv, moves, torch.zeros_like(moves))
-        wp_all = torch.sigmoid(cps.float() * WP_K)
         diff = (wp_all - wp_all[:, :1]) / multipv_tau
         diff = diff.masked_fill(~valid_mv, float("-inf"))
         weights = F.softmax(diff, dim=-1)
         gathered = log_p.gather(dim=-1, index=safe_mv)
-        pol_loss = -(weights * gathered).sum(dim=-1).mean()
+        sf_pol_vec = -(weights * gathered).sum(dim=-1)
     else:
-        pol_loss = F.cross_entropy(pol_f, moves[:, 0])
-    if teacher is not None and teacher_policy > 0.0:
-        t_loss = teacher_policy_loss(pol_f, teacher[0], teacher[1])
-        pol_loss = (1.0 - teacher_policy) * pol_loss + teacher_policy * t_loss
+        sf_pol_vec = F.cross_entropy(pol_f, moves[:, 0], reduction="none")
 
-    # Value loss (HL-Gauss over win probability)
-    wp0 = torch.sigmoid(cps[:, 0].float() * WP_K)
+    if teacher is not None and teacher_policy > 0.0:
+        t_pol_vec = teacher_policy_loss(pol_f, teacher[0], teacher[1], reduction="none")
+        if teacher_disagree_sf > 0.0:
+            good_mv = valid_mv & ((wp_all[:, :1] - wp_all) <= teacher_disagree_margin)
+            bt4_agrees = ((teacher[0][:, :1] == moves) & good_mv).any(dim=-1)
+            disagree_tp = max(0.0, teacher_policy - teacher_disagree_sf)
+            eff_tp = torch.where(
+                bt4_agrees,
+                pol_f.new_full(bt4_agrees.shape, teacher_policy),
+                pol_f.new_full(bt4_agrees.shape, disagree_tp),
+            )
+            pol_loss = ((1.0 - eff_tp) * sf_pol_vec + eff_tp * t_pol_vec).mean()
+        else:
+            pol_loss = (
+                (1.0 - teacher_policy) * sf_pol_vec.mean() + teacher_policy * t_pol_vec.mean()
+            )
+    else:
+        pol_loss = sf_pol_vec.mean()
+
+    # Value loss (HL-Gauss over win probability in linear or logit-warped bin space)
+    wp0 = wp_all[:, 0]
     if teacher is not None and teacher_value > 0.0:
         t_wdl = teacher[2]
         wp0 = (1.0 - teacher_value) * wp0 + teacher_value * (t_wdl[:, 0] + 0.5 * t_wdl[:, 1])
-    v_target = hl_gauss_target(wp0, num_bins=raw.cfg.value_bins)
+    v_target = hl_gauss_target(wp0, num_bins=raw.cfg.value_bins, mode=raw.cfg.value_bin_mode)
     val_loss = -(v_target * F.log_softmax(val_logits.float(), dim=-1)).sum(dim=-1).mean()
 
     # Auxiliary opponent-reply loss (graph-break free for torch.compile)
@@ -262,11 +409,31 @@ def compute_losses(
         rep_loss = pol_loss.new_zeros(())
 
     total = pol_loss + value_weight * val_loss + reply_weight * rep_loss
+
+    # Optional auxiliary 3-class WDL loss against teacher WDL
+    if use_wdl and wdl_logits is not None and teacher is not None:
+        t_wdl = teacher[2].float().clamp_min(0.0)
+        t_wdl = t_wdl / t_wdl.sum(dim=-1, keepdim=True).clamp_min(1e-6)
+        wdl_loss = -(t_wdl * F.log_softmax(wdl_logits.float(), dim=-1)).sum(dim=-1).mean()
+        total = total + wdl_weight * wdl_loss
+
+    # Optional factored action-value Q(s, a) loss on all valid Stockfish MultiPV moves
+    if use_q and q_logits is not None:
+        q_pred = q_logits.float().gather(dim=-1, index=safe_mv)
+        q_bce = F.binary_cross_entropy_with_logits(q_pred, wp_all, reduction="none")
+        valid_qf = valid_mv.float()
+        q_loss = (q_bce * valid_qf).sum() / valid_qf.sum().clamp_min(1.0)
+        total = total + q_weight * q_loss
+
     return total, pol_loss, val_loss, rep_loss
 
 
 def teacher_policy_loss(
-    pol_logits: torch.Tensor, t_moves: torch.Tensor, t_probs: torch.Tensor
+    pol_logits: torch.Tensor,
+    t_moves: torch.Tensor,
+    t_probs: torch.Tensor,
+    *,
+    reduction: str = "mean",
 ) -> torch.Tensor:
     """Soft CE against the teacher's top-K moves, probabilities renormalised over the K."""
     valid = t_moves != NO_MOVE
@@ -274,7 +441,114 @@ def teacher_policy_loss(
     w = w / w.sum(dim=-1, keepdim=True).clamp_min(1e-6)
     log_p = F.log_softmax(pol_logits.float(), dim=-1)
     gathered = log_p.gather(-1, torch.where(valid, t_moves, torch.zeros_like(t_moves)))
-    return -(w * gathered).sum(dim=-1).mean()
+    vec = -(w * gathered).sum(dim=-1)
+    return vec if reduction == "none" else vec.mean()
+
+
+def _batch_to_host_tensors(
+    batch: np.ndarray, *, pin: bool = False
+) -> tuple[
+    tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+    tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None,
+]:
+    """Convert one structured numpy batch to CPU tensors (optionally pinned for async H2D)."""
+    base = (
+        torch.from_numpy(np.ascontiguousarray(batch["board"])),
+        torch.from_numpy(np.ascontiguousarray(batch["flags"])),
+        torch.from_numpy(np.ascontiguousarray(batch["moves"]).astype(np.int64)),
+        torch.from_numpy(np.ascontiguousarray(batch["cps"]).astype(np.float32)),
+        torch.from_numpy(np.ascontiguousarray(batch["reply"]).astype(np.int64)),
+    )
+    teacher = None
+    if batch.dtype.names is not None and "t_moves" in batch.dtype.names:
+        teacher = (
+            torch.from_numpy(np.ascontiguousarray(batch["t_moves"]).astype(np.int64)),
+            torch.from_numpy(np.ascontiguousarray(batch["t_probs"]).astype(np.float32)),
+            torch.from_numpy(np.ascontiguousarray(batch["t_wdl"]).astype(np.float32)),
+        )
+    if pin:
+        base = tuple(t.pin_memory() for t in base)
+        if teacher is not None:
+            teacher = tuple(t.pin_memory() for t in teacher)
+    return base, teacher
+
+
+def _move_batch_to_device(
+    host_base: tuple[torch.Tensor, ...],
+    host_teacher: tuple[torch.Tensor, ...] | None,
+    device: torch.device,
+) -> tuple[
+    tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+    tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None,
+]:
+    nb = device.type == "cuda"
+    base = tuple(t.to(device, non_blocking=nb) for t in host_base)
+    teacher = (
+        None if host_teacher is None else tuple(t.to(device, non_blocking=nb) for t in host_teacher)
+    )
+    return base, teacher  # type: ignore[return-value]
+
+
+class _PrefetchPass:
+    """Background-thread batch prefetcher that preserves exact `iter_shard_batches` determinism."""
+
+    _DONE = object()
+
+    def __init__(self, batch_iter: Iterator[np.ndarray], *, pin: bool = False, maxsize: int = 8):
+        self._iter = batch_iter
+        self._pin = pin
+        self._q: queue.Queue = queue.Queue(maxsize=maxsize)
+        self._stop = threading.Event()
+        self._err: BaseException | None = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            for batch in self._iter:
+                if self._stop.is_set():
+                    break
+                item = _batch_to_host_tensors(batch, pin=self._pin)
+                while not self._stop.is_set():
+                    try:
+                        self._q.put(item, timeout=0.05)
+                        break
+                    except queue.Full:
+                        continue
+                if self._stop.is_set():
+                    break
+        except BaseException as exc:  # pragma: no cover - propagated on consumer thread
+            self._err = exc
+        finally:
+            while True:
+                try:
+                    self._q.put(self._DONE, timeout=0.05)
+                    break
+                except queue.Full:
+                    if self._stop.is_set():
+                        break
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        item = self._q.get()
+        if item is self._DONE:
+            self._thread.join()
+            if self._err is not None:
+                raise self._err
+            raise StopIteration
+        return item
+
+    def close(self) -> None:
+        self._stop.set()
+        # Drain queue so producer cannot block on put()
+        while True:
+            try:
+                self._q.get_nowait()
+            except queue.Empty:
+                break
+        self._thread.join(timeout=5.0)
 
 
 def _teacher_tensors(
@@ -387,7 +661,7 @@ def evaluate_valid(
         pol_loss_sum += float(F.cross_entropy(pol_f, moves[:, 0])) * m
 
         wp0 = torch.sigmoid(cps[:, 0].float() * WP_K)
-        v_target = hl_gauss_target(wp0, num_bins=raw.cfg.value_bins)
+        v_target = hl_gauss_target(wp0, num_bins=raw.cfg.value_bins, mode=raw.cfg.value_bin_mode)
         val_loss_sum += (
             float(-(v_target * F.log_softmax(val_logits.float(), dim=-1)).sum(dim=-1).mean()) * m
         )
@@ -475,13 +749,31 @@ def lr_at_step(
     max_lr: float,
     warmup_steps: int,
     min_ratio: float = 0.02,
+    schedule: str = "cosine",
+    decay_frac: float = 0.15,
 ) -> float:
+    """Learning rate schedule: `cosine`, `wsd` (warmup-stable-decay), or `decay` (cooldown only)."""
+    if schedule == "decay":
+        progress = min(max(step / max(1, total_steps), 0.0), 1.0)
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return max_lr * (min_ratio + (1.0 - min_ratio) * cosine)
     if step < warmup_steps:
         return max_lr * (step + 1) / max(1, warmup_steps)
-    progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
-    progress = min(max(progress, 0.0), 1.0)
-    cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
-    return max_lr * (min_ratio + (1.0 - min_ratio) * cosine)
+    if schedule == "cosine":
+        progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
+        progress = min(max(progress, 0.0), 1.0)
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return max_lr * (min_ratio + (1.0 - min_ratio) * cosine)
+    if schedule == "wsd":
+        decay_steps = int(total_steps * decay_frac)
+        decay_start = max(warmup_steps, total_steps - decay_steps)
+        if decay_steps <= 0 or step < decay_start:
+            return max_lr
+        progress = (step - decay_start) / max(1, total_steps - decay_start)
+        progress = min(max(progress, 0.0), 1.0)
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return max_lr * (min_ratio + (1.0 - min_ratio) * cosine)
+    raise ValueError(f"unknown lr schedule {schedule!r}; expected 'cosine', 'wsd', or 'decay'")
 
 
 def train_model(
@@ -496,10 +788,14 @@ def train_model(
     wd: float = 0.05,
     opt_name: str = "adamw",
     warmup_frac: float = 0.05,
+    lr_schedule: str = "cosine",
+    decay_frac: float = 0.15,
     grad_clip: float = 1.0,
     multipv_tau: float = 0.02,
     value_weight: float = 0.5,
     reply_weight: float = 0.25,
+    wdl_weight: float = 0.0,
+    q_weight: float = 0.0,
     eval_every: int = 2000,
     puzzle_eval: int = 1000,
     puzzles_csv: Path | None = None,
@@ -514,9 +810,19 @@ def train_model(
     append_log: bool = False,
     train_loops: tuple[int, int] | None = None,
     resume_path: Path | None = None,
+    save_state_path: Path | None = None,
+    branch_from_path: Path | None = None,
     teacher_policy: float = 0.0,
     teacher_value: float = 0.0,
+    teacher_disagree_sf: float = 0.0,
+    teacher_disagree_margin: float = 0.04,
     accum: int = 1,
+    prefetch: bool | None = None,
+    muon_split: bool = False,
+    muon_polar: bool = False,
+    cautious_wd: bool = False,
+    hflip_prob: float = 0.0,
+    hflip_off_frac: float = 0.15,
 ) -> dict[str, float]:
     """Train `model`; returns the last validation metrics.
 
@@ -531,6 +837,14 @@ def train_model(
     is written there at every evaluation and when the run is stopped with SIGINT/SIGTERM
     (it then returns `{"paused": 1.0, ...}` after the current step). If the file exists at
     start, training continues from it exactly where it stopped.
+
+    `save_state_path`: if set, persists the final full training state (including `arch`, raw
+    weights, EMA, warm optimizer states, and data/RNG cursors) on normal completion before
+    `resume_path` is removed.
+
+    `branch_from_path`: start a new schedule at `step=0` from a saved training state (raw
+    weights, EMA, warm optimizer states, and continuous EMA step offset), ignored when
+    `resume_path` already exists (so paused branches resume cleanly).
     """
     device = next(model.parameters()).device
     torch.manual_seed(seed)
@@ -541,11 +855,16 @@ def train_model(
     total_train = sum(len(s) for s in shards)
     steps_per_epoch = max(1, total_train // bs)
     total_steps = max_steps if max_steps is not None else epochs * steps_per_epoch
-    warmup_steps = max(1, int(total_steps * warmup_frac))
+    warmup_steps = max(1, int(total_steps * warmup_frac)) if warmup_frac > 0.0 else 0
     if accum < 1 or bs % accum:
         raise ValueError(f"accum must be >= 1 and divide bs={bs}, got {accum}")
 
     loop_rng = np.random.default_rng(seed + 1)
+    aug_rng = np.random.default_rng(seed + 2)
+    hflip_lut_t = (
+        torch.from_numpy(MIRROR_MOVE_LUT).to(device) if hflip_prob > 0.0 else None
+    )
+    hflip_stop_step = int(total_steps * max(0.0, 1.0 - hflip_off_frac))
     if train_loops is not None:
         lo, hi = train_loops
         if not 1 <= lo <= hi:
@@ -564,7 +883,16 @@ def train_model(
             )
             train_mod = torch.compile(model, dynamic=False)
 
-    opts = build_optimizers(model, opt_name, lr, wd, device)
+    opts = build_optimizers(
+        model,
+        opt_name,
+        lr,
+        wd,
+        device,
+        muon_split=muon_split,
+        muon_polar=muon_polar,
+        cautious_wd=cautious_wd,
+    )
     use_bf16 = device.type == "cuda"
     rng = np.random.default_rng(seed)
 
@@ -587,6 +915,7 @@ def train_model(
         log_file = log_path.open("a" if append_log else "w", encoding="utf-8")
 
     step = 0
+    ema_step_offset = 0
     elapsed_offset = 0.0
     pass_rng_state = copy.deepcopy(rng.bit_generator.state)
     batch_in_pass = 0
@@ -604,21 +933,76 @@ def train_model(
         for opt, opt_state in zip(opts, state["opts"], strict=True):
             opt.load_state_dict(opt_state)
         step = state["step"]
+        ema_step_offset = int(state.get("ema_step_offset", 0))
         best_val_loss = state["best_val_loss"]
         elapsed_offset = state["elapsed_s"]
         pass_rng_state = state["pass_rng_state"]
         rng.bit_generator.state = copy.deepcopy(pass_rng_state)
         batch_in_pass = resume_skip = state["batch_in_pass"]
         loop_rng.bit_generator.state = state["loop_rng_state"]
+        if "aug_rng_state" in state:
+            aug_rng.bit_generator.state = state["aug_rng_state"]
         print(f"resumed from {resume_path} at step {step}/{total_steps}", flush=True)
+    elif branch_from_path is not None:
+        state = torch.load(branch_from_path, map_location=device, weights_only=False)
+        for key, cur in (
+            ("opt_name", opt_name),
+            ("muon_split", muon_split),
+            ("muon_polar", muon_polar),
+            ("cautious_wd", cautious_wd),
+        ):
+            if key in state and state[key] != cur:
+                raise ValueError(
+                    f"{branch_from_path} was saved with {key}={state[key]!r}; "
+                    f"this run has {key}={cur!r}"
+                )
+        model.load_state_dict(state["model"])
+        if ema_model is not None:
+            ema_src = state.get("ema")
+            ema_model.load_state_dict(ema_src if ema_src is not None else state["model"])
+        target_wds = [[pg["weight_decay"] for pg in opt.param_groups] for opt in opts]
+        if len(opts) != len(state["opts"]):
+            raise ValueError(
+                f"{branch_from_path} has {len(state['opts'])} optimizer(s); "
+                f"this run built {len(opts)}"
+            )
+        for opt, opt_state, wds in zip(opts, state["opts"], target_wds, strict=True):
+            opt.load_state_dict(opt_state)
+            for pg, target_wd in zip(opt.param_groups, wds, strict=True):
+                pg["weight_decay"] = target_wd
+        ema_step_offset = int(state.get("step", 0)) + int(state.get("ema_step_offset", 0))
+        if (
+            state.get("bs") == bs
+            and state.get("n_shards", len(shards)) == len(shards)
+            and "pass_rng_state" in state
+        ):
+            pass_rng_state = state["pass_rng_state"]
+            rng.bit_generator.state = copy.deepcopy(pass_rng_state)
+            batch_in_pass = resume_skip = int(state.get("batch_in_pass", 0))
+        if "loop_rng_state" in state:
+            loop_rng.bit_generator.state = state["loop_rng_state"]
+        if "aug_rng_state" in state:
+            aug_rng.bit_generator.state = state["aug_rng_state"]
+        print(
+            f"branched from {branch_from_path} "
+            f"(parent step={state.get('step')}, ema_offset={ema_step_offset}, "
+            f"data_skip={resume_skip})",
+            flush=True,
+        )
 
-    def _save_resume() -> None:
-        if resume_path is None:
-            return
-        state = {
+    def _build_train_state() -> dict[str, object]:
+        return {
+            "format": "chess-platform/train_state/1",
+            "arch": asdict(model.cfg),
             "step": step,
+            "ema_step_offset": ema_step_offset,
             "total_steps": total_steps,
             "bs": bs,
+            "n_shards": len(shards),
+            "opt_name": opt_name,
+            "muon_split": muon_split,
+            "muon_polar": muon_polar,
+            "cautious_wd": cautious_wd,
             "model": model.state_dict(),
             "ema": ema_model.state_dict() if ema_model is not None else None,
             "opts": [opt.state_dict() for opt in opts],
@@ -627,11 +1011,19 @@ def train_model(
             "pass_rng_state": pass_rng_state,
             "batch_in_pass": batch_in_pass,
             "loop_rng_state": loop_rng.bit_generator.state,
+            "aug_rng_state": aug_rng.bit_generator.state,
         }
-        resume_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = resume_path.with_suffix(".tmp")
-        torch.save(state, tmp)
-        os.replace(tmp, resume_path)
+
+    def _write_state(path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        torch.save(_build_train_state(), tmp)
+        os.replace(tmp, path)
+
+    def _save_resume() -> None:
+        if resume_path is None:
+            return
+        _write_state(resume_path)
 
     stop_requested = False
 
@@ -727,81 +1119,112 @@ def train_model(
     try:
         train_mod.train()
         paused = False
+        use_prefetch = (device.type == "cuda") if prefetch is None else prefetch
         while step < total_steps and not paused:
-            batches = iter_shard_batches(
+            raw_batches = iter_shard_batches(
                 shards, bs, rng, shards_per_group=shards_per_group, skip=resume_skip
             )
             resume_skip = 0
-            for batch in batches:
-                if step >= total_steps:
-                    break
-                if stop_requested:
-                    _save_resume()
-                    print(f"paused at step {step}; state saved to {resume_path}", flush=True)
-                    paused = True
-                    break
-                cur_lr = lr_at_step(step, total_steps, lr, warmup_steps)
-                for opt in opts:
-                    for pg in opt.param_groups:
-                        pg["lr"] = cur_lr
+            prefetcher = (
+                _PrefetchPass(raw_batches, pin=device.type == "cuda") if use_prefetch else None
+            )
+            pass_iter = prefetcher if prefetcher is not None else raw_batches
+            try:
+                for item in pass_iter:
+                    if step >= total_steps:
+                        break
+                    if stop_requested:
+                        _save_resume()
+                        print(f"paused at step {step}; state saved to {resume_path}", flush=True)
+                        paused = True
+                        break
+                    cur_lr = lr_at_step(
+                        step,
+                        total_steps,
+                        lr,
+                        warmup_steps,
+                        schedule=lr_schedule,
+                        decay_frac=decay_frac,
+                    )
+                    for opt in opts:
+                        for pg in opt.param_groups:
+                            pg["lr"] = cur_lr
 
-                board, flags, moves, cps, reply = _to_tensors(batch, device)
-                teacher = _teacher_tensors(batch, device)
-                step_loops = (
-                    int(loop_rng.integers(train_loops[0], train_loops[1] + 1))
-                    if train_loops is not None
-                    else None
-                )
-                for opt in opts:
-                    opt.zero_grad(set_to_none=True)
-                total = p_loss = v_loss = r_loss = 0.0
-                for mb in range(accum):
-                    sl = slice(mb * bs // accum, (mb + 1) * bs // accum)
-                    with torch.autocast(device.type, dtype=torch.bfloat16, enabled=use_bf16):
-                        mb_total, mb_p, mb_v, mb_r = compute_losses(
-                            train_mod,
-                            board[sl],
-                            flags[sl],
-                            moves[sl],
-                            cps[sl],
-                            reply[sl],
-                            multipv_tau=multipv_tau,
-                            value_weight=value_weight,
-                            reply_weight=reply_weight,
-                            loops=step_loops,
-                            teacher=None if teacher is None else tuple(t[sl] for t in teacher),
-                            teacher_policy=teacher_policy,
-                            teacher_value=teacher_value,
+                    if prefetcher is not None:
+                        host_base, host_teacher = item
+                        (board, flags, moves, cps, reply), teacher = _move_batch_to_device(
+                            host_base, host_teacher, device
                         )
-                    (mb_total / accum).backward()
-                    total += mb_total.detach() / accum
-                    p_loss += mb_p.detach() / accum
-                    v_loss += mb_v.detach() / accum
-                    r_loss += mb_r.detach() / accum
-                if grad_clip > 0:
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
-                for opt in opts:
-                    opt.step()
+                    else:
+                        board, flags, moves, cps, reply = _to_tensors(item, device)
+                        teacher = _teacher_tensors(item, device)
+                    if hflip_lut_t is not None and step < hflip_stop_step:
+                        board, flags, moves, reply, teacher = apply_hflip_tensors(
+                            board, flags, moves, reply, teacher, hflip_lut_t, hflip_prob, aug_rng
+                        )
+                    step_loops = (
+                        int(loop_rng.integers(train_loops[0], train_loops[1] + 1))
+                        if train_loops is not None
+                        else None
+                    )
+                    for opt in opts:
+                        opt.zero_grad(set_to_none=True)
+                    total = p_loss = v_loss = r_loss = 0.0
+                    for mb in range(accum):
+                        sl = slice(mb * bs // accum, (mb + 1) * bs // accum)
+                        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                            mb_total, mb_p, mb_v, mb_r = compute_losses(
+                                train_mod,
+                                board[sl],
+                                flags[sl],
+                                moves[sl],
+                                cps[sl],
+                                reply[sl],
+                                multipv_tau=multipv_tau,
+                                value_weight=value_weight,
+                                reply_weight=reply_weight,
+                                wdl_weight=wdl_weight,
+                                q_weight=q_weight,
+                                loops=step_loops,
+                                teacher=None if teacher is None else tuple(t[sl] for t in teacher),
+                                teacher_policy=teacher_policy,
+                                teacher_value=teacher_value,
+                                teacher_disagree_sf=teacher_disagree_sf,
+                                teacher_disagree_margin=teacher_disagree_margin,
+                            )
+                        (mb_total / accum).backward()
+                        total += mb_total.detach() / accum
+                        p_loss += mb_p.detach() / accum
+                        v_loss += mb_v.detach() / accum
+                        r_loss += mb_r.detach() / accum
+                    if grad_clip > 0:
+                        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+                    for opt in opts:
+                        opt.step()
 
-                if ema_model is not None:
-                    eff_decay = min(ema_decay, (step + 10.0) / (step + 100.0))
-                    with torch.no_grad():
-                        torch._foreach_lerp_(ema_params, src_params, 1.0 - eff_decay)
+                    if ema_model is not None:
+                        ema_step = step + ema_step_offset
+                        eff_decay = min(ema_decay, (ema_step + 10.0) / (ema_step + 100.0))
+                        with torch.no_grad():
+                            torch._foreach_lerp_(ema_params, src_params, 1.0 - eff_decay)
 
-                running_loss += float(total)
-                running_pol += float(p_loss)
-                running_val += float(v_loss)
-                running_rep += float(r_loss)
-                running_n += 1
-                step += 1
-                batch_in_pass += 1
+                    running_loss += float(total)
+                    running_pol += float(p_loss)
+                    running_val += float(v_loss)
+                    running_rep += float(r_loss)
+                    running_n += 1
+                    step += 1
+                    batch_in_pass += 1
 
-                if eval_every > 0 and step % eval_every == 0:
-                    _run_eval(step)
-            else:
-                # Pass finished: the next pass starts from the current RNG state
-                pass_rng_state = copy.deepcopy(rng.bit_generator.state)
-                batch_in_pass = 0
+                    if eval_every > 0 and step % eval_every == 0:
+                        _run_eval(step)
+                else:
+                    # Pass finished: the next pass starts from the current RNG state
+                    pass_rng_state = copy.deepcopy(rng.bit_generator.state)
+                    batch_in_pass = 0
+            finally:
+                if prefetcher is not None:
+                    prefetcher.close()
 
         if paused:
             return {**last_metrics, "paused": 1.0}
@@ -817,6 +1240,8 @@ def train_model(
                 positions_seen=step * bs,
                 metrics=last_metrics,
             )
+        if save_state_path is not None:
+            _write_state(save_state_path)
         if resume_path is not None and resume_path.exists():
             resume_path.unlink()  # finished: the final checkpoints supersede it
     finally:
@@ -891,6 +1316,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--d-ff", type=int, default=None)
     parser.add_argument("--d-pol", type=int, default=None)
     parser.add_argument("--smolgen", type=int, default=None, help="smolgen_dim (0 to disable)")
+    parser.add_argument("--smolgen-gen", type=int, default=None, help="smolgen template count")
+    parser.add_argument(
+        "--smolgen-pool",
+        choices=("flatten", "avg"),
+        default=None,
+        help="smolgen board compression ('flatten' Lc0 or 'avg' Chessformer GAB)",
+    )
+    parser.add_argument(
+        "--val-queries", type=int, default=None, help="multi-head value pooling queries (default 1)"
+    )
+    parser.add_argument(
+        "--value-bin-mode",
+        choices=("linear", "logit"),
+        default=None,
+        help="HL-Gauss value bin spacing ('linear' or 'logit' for high tail resolution)",
+    )
+    parser.add_argument(
+        "--residual-decay",
+        action="store_true",
+        help="learnable per-step per-channel residual decay (init 1.0)",
+    )
+    parser.add_argument("--wdl-head", action="store_true", help="enable auxiliary 3-class WDL head")
+    parser.add_argument(
+        "--q-head", action="store_true", help="enable factored 64x64 action-value Q(s, a) head"
+    )
     parser.add_argument("--no-reply-head", action="store_true")
 
     parser.add_argument("--epochs", type=int, default=2)
@@ -899,12 +1349,64 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lr", type=float, default=1.5e-3)
     parser.add_argument("--wd", type=float, default=0.05)
     parser.add_argument("--opt", choices=("adamw", "muon"), default="adamw")
+    parser.add_argument(
+        "--muon-split",
+        action="store_true",
+        help="slice fused QKV (3) and SwiGLU w12 (2) independently before Muon orthogonalization",
+    )
+    parser.add_argument(
+        "--muon-polar",
+        action="store_true",
+        help="use 5-step BF16 Polar Express minimax coefficients in Muon",
+    )
+    parser.add_argument(
+        "--cautious-wd",
+        action="store_true",
+        help="use Cautious Weight Decay (sign-aligned coordinate masking) on Muon & AdamW",
+    )
+    parser.add_argument(
+        "--hflip-prob",
+        type=float,
+        default=0.0,
+        help="exact horizontal file-mirror probability for castling-free training rows (0 = off)",
+    )
+    parser.add_argument(
+        "--hflip-off-frac",
+        type=float,
+        default=0.15,
+        help="disable horizontal mirroring during the final fraction of training steps",
+    )
     parser.add_argument("--warmup-frac", type=float, default=0.05)
+    parser.add_argument(
+        "--lr-schedule",
+        choices=("cosine", "wsd", "decay"),
+        default="cosine",
+        help="LR schedule ('cosine', 'wsd' warmup-stable-decay, or 'decay' cooldown-only)",
+    )
+    parser.add_argument(
+        "--decay-frac",
+        type=float,
+        default=0.15,
+        help="cooldown fraction for --lr-schedule wsd (0.0 = stable only)",
+    )
     parser.add_argument(
         "--init-from",
         type=Path,
         default=None,
         help="initialize model weights (and best val loss) from an existing checkpoint",
+    )
+    parser.add_argument(
+        "--branch-from",
+        type=Path,
+        default=None,
+        help="branch a fresh schedule from a saved training state (<name>-state.pt), "
+        "preserving raw weights, EMA, warm optimizer states, and data cursor",
+    )
+    parser.add_argument(
+        "--save-state",
+        action="store_true",
+        help="persist full training state to data/models/<name>-state.pt on normal completion "
+        "(for WSD cooldown/extension branching and raw-vs-EMA analysis)",
     )
     parser.add_argument(
         "--labels",
@@ -918,9 +1420,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--teacher-value", type=float, default=0.5, help="teacher share of the value target"
     )
+    parser.add_argument(
+        "--teacher-disagree-sf",
+        type=float,
+        default=0.0,
+        help="shift this much policy weight from teacher to Stockfish when teacher top-1 disagrees",
+    )
+    parser.add_argument(
+        "--teacher-disagree-margin",
+        type=float,
+        default=0.04,
+        help="max WP gap from Stockfish best for teacher top-1 to count as agreeing",
+    )
     parser.add_argument("--multipv-tau", type=float, default=0.02)
     parser.add_argument("--value-weight", type=float, default=0.5)
     parser.add_argument("--reply-weight", type=float, default=0.25)
+    parser.add_argument("--wdl-weight", type=float, default=0.25)
+    parser.add_argument("--q-weight", type=float, default=0.5)
+    parser.add_argument("--no-prefetch", action="store_true", help="disable async shard prefetch")
     parser.add_argument("--eval-every", type=int, default=2000)
     parser.add_argument(
         "--puzzle-eval",
@@ -938,6 +1455,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--no-compile", action="store_true")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--shards",
+        default=None,
+        metavar="SPEC",
+        help="restrict training to these shard IDs (e.g. '0-9' or '0-4,8-9')",
+    )
     parser.add_argument(
         "--skip-shards",
         default=None,
@@ -969,10 +1492,16 @@ def main(argv: list[str] | None = None) -> int:
         n_heads=args.heads if args.heads is not None else base.n_heads,
         d_ff=args.d_ff if args.d_ff is not None else base.d_ff,
         d_pol=args.d_pol if args.d_pol is not None else base.d_pol,
+        value_bin_mode=args.value_bin_mode or base.value_bin_mode,
+        val_queries=args.val_queries if args.val_queries is not None else base.val_queries,
         smolgen_dim=args.smolgen if args.smolgen is not None else base.smolgen_dim,
         smolgen_compress=base.smolgen_compress,
-        smolgen_gen=base.smolgen_gen,
+        smolgen_gen=args.smolgen_gen if args.smolgen_gen is not None else base.smolgen_gen,
+        smolgen_pool=args.smolgen_pool or base.smolgen_pool,
         use_reply_head=not args.no_reply_head,
+        use_wdl_head=args.wdl_head or base.use_wdl_head,
+        use_q_head=args.q_head or base.use_q_head,
+        residual_decay=args.residual_decay or base.residual_decay,
     )
 
     train_loops: tuple[int, int] | None = None
@@ -1000,6 +1529,15 @@ def main(argv: list[str] | None = None) -> int:
         teacher_policy = teacher_value = 0.0
     if not shards:
         raise FileNotFoundError(f"no (labelled) shard-*.bin files found in {args.data}")
+    selected_shards: list[int] | None = None
+    if args.shards:
+        selected_shards = parse_shard_spec(args.shards)
+        sel_set = set(selected_shards)
+        paired = [(i, s) for i, s in zip(shard_ids, shards, strict=True) if i in sel_set]
+        if not paired:
+            raise FileNotFoundError(f"none of --shards {args.shards!r} found in {args.data}")
+        shard_ids = [i for i, _ in paired]
+        shards = [s for _, s in paired]
     skip_shards: list[int] = []
     if args.skip_shards:
         skip_shards = sorted({int(x) for x in args.skip_shards.split(",") if x.strip()})
@@ -1008,6 +1546,9 @@ def main(argv: list[str] | None = None) -> int:
         skip_set = set(skip_shards)
         shards = [s for i, s in zip(shard_ids, shards, strict=True) if i not in skip_set]
     n_train = sum(len(s) for s in shards)
+
+    if args.init_from is not None and args.branch_from is not None:
+        raise ValueError("cannot combine --init-from and --branch-from")
 
     torch.manual_seed(args.seed)
     init_best_val_loss = float("inf")
@@ -1022,6 +1563,17 @@ def main(argv: list[str] | None = None) -> int:
             f"(prior step={init_meta.get('step')}, best selection loss={init_best_val_loss:.4f})",
             flush=True,
         )
+    elif args.branch_from is not None:
+        if not args.branch_from.exists():
+            raise FileNotFoundError(f"--branch-from {args.branch_from} does not exist")
+        branch_meta = torch.load(args.branch_from, map_location="cpu", weights_only=False)
+        if "arch" not in branch_meta:
+            raise ValueError(
+                f"{args.branch_from} is missing 'arch'; expected a state saved with --save-state"
+            )
+        cfg = TransformerConfig(**branch_meta["arch"])
+        del branch_meta
+        model = ChessTransformer(cfg).to(args.device)
     else:
         model = ChessTransformer(cfg).to(args.device)
     model.grad_ckpt = args.grad_ckpt
@@ -1040,6 +1592,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     out_ckpt = MODELS_DIR / f"{args.name}.pt"
+    state_ckpt = MODELS_DIR / f"{args.name}-state.pt" if args.save_state else None
     log_path = REPO_ROOT / "runs" / "train" / args.name / "history.jsonl"
     run_meta = {
         "name": args.name,
@@ -1049,13 +1602,22 @@ def main(argv: list[str] | None = None) -> int:
         "total_params": total_params,
         "preset": args.preset,
         "opt": args.opt,
+        "muon_split": args.muon_split,
+        "muon_polar": args.muon_polar,
+        "cautious_wd": args.cautious_wd,
+        "hflip_prob": args.hflip_prob,
+        "hflip_off_frac": args.hflip_off_frac,
+        "selected_shards": selected_shards,
         "train_loops": list(train_loops) if train_loops is not None else None,
         "skip_shards": skip_shards,
         "seed": args.seed,
         "init_from": str(args.init_from) if args.init_from is not None else None,
+        "branch_from": str(args.branch_from) if args.branch_from is not None else None,
         "labels": str(args.labels) if args.labels is not None else None,
         "teacher_policy": teacher_policy,
         "teacher_value": teacher_value,
+        "teacher_disagree_sf": args.teacher_disagree_sf,
+        "lr_schedule": args.lr_schedule,
     }
     metrics = train_model(
         model,
@@ -1068,9 +1630,13 @@ def main(argv: list[str] | None = None) -> int:
         wd=args.wd,
         opt_name=args.opt,
         warmup_frac=args.warmup_frac,
+        lr_schedule=args.lr_schedule,
+        decay_frac=args.decay_frac,
         multipv_tau=args.multipv_tau,
         value_weight=args.value_weight,
         reply_weight=0.0 if args.no_reply_head else args.reply_weight,
+        wdl_weight=args.wdl_weight if cfg.use_wdl_head else 0.0,
+        q_weight=args.q_weight if cfg.use_q_head else 0.0,
         eval_every=args.eval_every,
         puzzle_eval=args.puzzle_eval,
         puzzles_csv=args.puzzles,
@@ -1085,9 +1651,19 @@ def main(argv: list[str] | None = None) -> int:
         append_log=args.init_from is not None or args.resume,
         train_loops=train_loops,
         resume_path=resume_path,
+        save_state_path=state_ckpt,
+        branch_from_path=args.branch_from,
         teacher_policy=teacher_policy,
         teacher_value=teacher_value,
+        teacher_disagree_sf=args.teacher_disagree_sf,
+        teacher_disagree_margin=args.teacher_disagree_margin,
         accum=args.accum,
+        prefetch=False if args.no_prefetch else None,
+        muon_split=args.muon_split,
+        muon_polar=args.muon_polar,
+        cautious_wd=args.cautious_wd,
+        hflip_prob=args.hflip_prob,
+        hflip_off_frac=args.hflip_off_frac,
     )
     if metrics.get("paused"):
         print(f"paused; continue with the same command plus --resume ({resume_path})", flush=True)

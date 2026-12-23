@@ -118,3 +118,53 @@ def test_arena_cli_writes_outputs(tmp_path, capsys):
 def test_arena_cli_rejects_bad_spec(tmp_path):
     with pytest.raises(SystemExit):
         arena_main(["random", "nonsense", "--out", str(tmp_path)])
+
+
+def test_build_book_from_eval_db(tmp_path):
+    import chess
+    import numpy as np
+
+    from chess_platform.arena.build_book import build_from_eval_db
+    from chess_platform.nn.moves import NO_MOVE, pack_board
+    from chess_platform.train.eval_db import RECORD_DTYPE
+
+    fens = [
+        "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+        "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+        "rnbqkb1r/pp2pppp/3p1n2/2p5/3PP3/2N5/PPP2PPP/R1BQKBNR w KQkq - 0 4",
+        "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5",
+        # Below |cp| threshold (filtered out)
+        chess.STARTING_FEN,
+        # Too few pieces (filtered out)
+        "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+    ]
+    cps = [110, -130, 95, -155, 25, 120]
+    recs = np.zeros(len(fens), dtype=RECORD_DTYPE)
+    for i, (fen, cp) in enumerate(zip(fens, cps, strict=True)):
+        bd, fl = pack_board(chess.Board(fen))
+        recs[i]["board"] = bd
+        recs[i]["flags"] = fl
+        recs[i]["depth"] = 22
+        recs[i]["moves"] = (0, 1, NO_MOVE)
+        recs[i]["cps"] = (cp, cp - 40, 0)
+
+    bin_path = tmp_path / "valid.bin"
+    recs.tofile(bin_path)
+    out_epd = tmp_path / "uho.epd"
+    written = build_from_eval_db(
+        bin_path,
+        count=4,
+        min_abs_cp=90,
+        max_abs_cp=160,
+        min_pieces=26,
+        require_queens=True,
+        min_depth=20,
+        max_pv_gap=150,
+        seed=0,
+        out=out_epd,
+    )
+    assert written == out_epd
+    ops = load_openings(out_epd)
+    assert len(ops) == 4
+    turns = [op.board().turn for op in ops]
+    assert turns.count(chess.WHITE) == 2 and turns.count(chess.BLACK) == 2

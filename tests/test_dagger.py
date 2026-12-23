@@ -16,8 +16,9 @@ from chess_platform.nn.moves import NO_MOVE, pack_fen
 from chess_platform.nn.transformer import ChessTransformer, TransformerConfig, save_checkpoint
 from chess_platform.train import dagger as dg
 from chess_platform.train.bt4_labels import LABEL_DTYPE, open_labelled
-from chess_platform.train.data import WP_K
 from chess_platform.train.eval_db import RECORD_DTYPE
+
+WP_K = 0.00368208
 
 START = chess.Board().fen()
 

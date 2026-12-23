@@ -72,12 +72,14 @@ class ChessApp:
         start_fen: str | None = None,
         flipped: bool | None = None,
         watch_delay: float = 0.4,
+        on_change_bot: Callable[[], None] | None = None,
     ) -> None:
         """white/black: an Engine, or None for a human at the board."""
         self.players: dict[chess.Color, Engine | None] = {chess.WHITE: white, chess.BLACK: black}
         self.limits = limits
         self.start_fen = start_fen or chess.STARTING_FEN
         self.watch_delay = watch_delay
+        self.on_change_bot = on_change_bot
         # Put a lone human at the bottom of the board.
         self.flipped = flipped if flipped is not None else (white is not None and black is None)
 
@@ -314,6 +316,8 @@ class ChessApp:
             pygame.K_s: self.save_pgn,
             pygame.K_SPACE: self.toggle_pause,
         }
+        if self.on_change_bot is not None:
+            actions[pygame.K_b] = self.on_change_bot
         if key in actions:
             actions[key]()
         elif key == pygame.K_ESCAPE:
@@ -483,6 +487,8 @@ class ChessApp:
             (lambda: "Save PGN (S)", self.save_pgn),
             (lambda: ("Resume" if self.paused else "Pause") + " (Space)", self.toggle_pause),
         ]
+        if self.on_change_bot is not None:
+            specs.append((lambda: "Change bot (B)", self.on_change_bot))
         pad, gap, h = 16, 8, 34
         w = (PANEL_W - 2 * pad - gap) // 2
         buttons = []
@@ -562,13 +568,10 @@ class ChessApp:
 
     # ---- main loop --------------------------------------------------------
 
-    def run(self) -> None:
-        pygame.init()
-        screen = pygame.display.set_mode((WIDTH, HEIGHT))
+    def run_in_window(self, screen: pygame.Surface, clock: pygame.time.Clock) -> None:
         pygame.display.set_caption(
             f"chess-platform: {self.player_name(chess.WHITE)} vs {self.player_name(chess.BLACK)}"
         )
-        clock = pygame.time.Clock()
         try:
             while self.running:
                 for event in pygame.event.get():
@@ -579,4 +582,12 @@ class ChessApp:
                 clock.tick(60)
         finally:
             self.shutdown()
+
+    def run(self) -> None:
+        pygame.init()
+        screen = pygame.display.set_mode((WIDTH, HEIGHT))
+        clock = pygame.time.Clock()
+        try:
+            self.run_in_window(screen, clock)
+        finally:
             pygame.quit()

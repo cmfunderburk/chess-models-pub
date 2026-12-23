@@ -759,3 +759,217 @@ def test_relax_ffn_rank_zero_init_and_roundtrip(tmp_path):
     p2, v2 = loaded(board, flags)
     assert torch.allclose(p1, p2, atol=1e-6)
     assert torch.allclose(v1, v2, atol=1e-6)
+
+
+def test_avg_pool_gab_and_residual_decay_and_roundtrip(tmp_path):
+    torch.manual_seed(0)
+    plain_cfg = TransformerConfig(d_model=32, n_heads=2, n_layers=2, d_ff=48, schedule=(0, 1, 0, 1))
+    decay_cfg = TransformerConfig(
+        d_model=32, n_heads=2, n_layers=2, d_ff=48, schedule=(0, 1, 0, 1), residual_decay=True
+    )
+    plain = ChessTransformer(plain_cfg).eval()
+    decayed = ChessTransformer(decay_cfg).eval()
+    decayed.load_state_dict(plain.state_dict(), strict=False)
+    nib = torch.randint(0, 13, (2, 32, 2), dtype=torch.uint8)
+    board = nib[..., 0] | (nib[..., 1] << 4)
+    flags = torch.tensor([0x8F, 0x80], dtype=torch.uint8)
+    p0, v0 = plain(board, flags)
+    p1, v1 = decayed(board, flags)
+    # step_decay initializes to 1.0 -> exact identity
+    assert torch.allclose(p0, p1, atol=1e-6)
+    assert torch.allclose(v0, v1, atol=1e-6)
+
+    # step_decay gets gradients and zero weight decay
+    from chess_platform.train.train_transformer import _decays
+
+    assert not _decays("step_decay", decayed.step_decay)
+    decayed.train()
+    p, v = decayed(board, flags)
+    (p.square().mean() + v.square().mean()).backward()
+    assert decayed.step_decay.grad is not None and decayed.step_decay.grad.abs().sum() > 0
+
+    # Avg-pool GAB vs flatten Smolgen
+    flat_cfg = TransformerConfig(
+        d_model=32, n_heads=2, n_layers=2, d_ff=48, smolgen_dim=16, smolgen_gen=8
+    )
+    avg_cfg = TransformerConfig(
+        d_model=32,
+        n_heads=2,
+        n_layers=2,
+        d_ff=48,
+        smolgen_dim=16,
+        smolgen_gen=8,
+        smolgen_pool="avg",
+    )
+    m_flat = ChessTransformer(flat_cfg).eval()
+    m_avg = ChessTransformer(avg_cfg).eval()
+    assert count_params(m_avg) < count_params(m_flat)
+    pa, va = m_avg(board, flags)
+    assert pa.shape == (2, 4168) and va.shape == (2, 64)
+    ckpt = tmp_path / "avg_gab.pt"
+    save_checkpoint(m_avg, ckpt)
+    loaded, _ = load_checkpoint(ckpt)
+    assert loaded.cfg.smolgen_pool == "avg"
+    pb, vb = loaded(board, flags)
+    assert torch.allclose(pa, pb, atol=1e-6)
+    assert torch.allclose(va, vb, atol=1e-6)
+
+
+def test_value_upgrades_wdl_and_q_head_and_bot(tmp_path):
+    from chess_platform.engines import Limits, make_engine
+    from chess_platform.nn.transformer import hl_gauss_target, unwarp_wp, warp_wp
+    from chess_platform.train.train_transformer import compute_losses
+
+    # Logit bin warp round-trip & high resolution in [0.95, 1.00]
+    wps = torch.tensor([0.01, 0.25, 0.5, 0.75, 0.95, 0.99, 0.999])
+    u = warp_wp(wps, "logit")
+    assert torch.allclose(unwarp_wp(u, "logit"), wps, atol=1e-4)
+    assert float(u[-2] - u[-3]) > 2.0 * float(wps[-2] - wps[-3])  # stretched [0.95, 0.99]
+    assert float(1.0 - u[-3]) > 3.5 * float(1.0 - wps[-3])  # >3.5x bins in [0.95, 1.00]
+
+    cfg = TransformerConfig(
+        d_model=32,
+        n_heads=2,
+        n_layers=2,
+        d_ff=48,
+        d_pol=16,
+        val_queries=4,
+        value_bin_mode="logit",
+        use_wdl_head=True,
+        use_q_head=True,
+    )
+    torch.manual_seed(0)
+    model = ChessTransformer(cfg)
+    assert count_params(model, inference_only=True) < count_params(model, inference_only=False)
+
+    nib = torch.randint(0, 13, (4, 32, 2), dtype=torch.uint8)
+    board = nib[..., 0] | (nib[..., 1] << 4)
+    flags = torch.tensor([0x8F, 0x80, 0x85, 0x31], dtype=torch.uint8)
+    pol, val, aux = model(board, flags, return_reply=True, return_aux=True)
+    assert set(aux) == {"reply", "wdl", "q"}
+    assert aux["wdl"].shape == (4, 3) and aux["q"].shape == (4, 4168)
+    # Expected value stays in [0, 1] and HL-Gauss target in logit space sums to 1
+    ev = model.expected_value(val)
+    ew = model.expected_score_warped(val)
+    assert torch.all((ev >= 0) & (ev <= 1)) and torch.all((ew >= 0) & (ew <= 1))
+    assert torch.allclose(hl_gauss_target(wps, 64, mode="logit").sum(-1), torch.ones_like(wps))
+
+    # compute_losses backpropagates through WDL and Q heads
+    moves = torch.tensor([[10, 20, NO_MOVE]] * 4, dtype=torch.long)
+    cps = torch.tensor([[120.0, -50.0, 0.0]] * 4)
+    reply = torch.tensor([5, 6, 7, 8], dtype=torch.long)
+    teacher = (
+        torch.tensor([[10, 20] + [NO_MOVE] * 6] * 4, dtype=torch.long),
+        torch.tensor([[0.7, 0.3] + [0.0] * 6] * 4),
+        torch.tensor([[0.6, 0.3, 0.1]] * 4),
+    )
+    total, *_ = compute_losses(
+        model,
+        board,
+        flags,
+        moves,
+        cps,
+        reply,
+        wdl_weight=0.25,
+        q_weight=0.5,
+        teacher=teacher,
+        teacher_policy=1.0,
+        teacher_value=0.5,
+        teacher_disagree_sf=0.5,
+    )
+    total.backward()
+    assert model.wdl_head.weight.grad is not None and model.wdl_head.weight.grad.abs().sum() > 0
+    assert model.q_q.weight.grad is not None and model.q_q.weight.grad.abs().sum() > 0
+    assert model.val_proj.weight.grad is not None and model.val_proj.weight.grad.abs().sum() > 0
+
+    # Round-trip + TransformerBot with q_blend, gate, beta
+    ckpt = tmp_path / "upgraded.pt"
+    save_checkpoint(model.eval(), ckpt)
+    bot = make_engine(
+        f"transformer:path={ckpt},device=cpu,top_k=3,q_blend=0.2,gate=1.0,beta=0.02"
+    )
+    mv = bot.choose(chess.Board(), Limits())
+    assert mv in chess.Board().legal_moves
+
+
+def test_wsd_schedule_disagree_mixing_and_prefetch_determinism(tmp_path: Path):
+    from chess_platform.train.train_transformer import (
+        compute_losses,
+        lr_at_step,
+        teacher_policy_loss,
+        train_model,
+    )
+
+    # WSD: warmup -> flat max_lr -> cosine cooldown
+    assert lr_at_step(0, 100, 1e-3, 10, schedule="wsd", decay_frac=0.2) == pytest.approx(1e-4)
+    assert lr_at_step(10, 100, 1e-3, 10, schedule="wsd", decay_frac=0.2) == pytest.approx(1e-3)
+    assert lr_at_step(79, 100, 1e-3, 10, schedule="wsd", decay_frac=0.2) == pytest.approx(1e-3)
+    assert lr_at_step(90, 100, 1e-3, 10, schedule="wsd", decay_frac=0.2) < 1e-3
+    assert lr_at_step(100, 100, 1e-3, 10, schedule="wsd", decay_frac=0.2) == pytest.approx(2e-5)
+    assert lr_at_step(0, 20, 1e-3, 0, schedule="decay") == pytest.approx(1e-3)
+    assert lr_at_step(20, 20, 1e-3, 0, schedule="decay") == pytest.approx(2e-5)
+
+    # Disagreement-gated mixing shifts weight ONLY on rows where teacher disagrees with SF
+    torch.manual_seed(0)
+    cfg = TransformerConfig(d_model=16, n_heads=2, n_layers=1, d_ff=24, d_pol=8)
+    m = ChessTransformer(cfg).eval()
+    nib = torch.randint(0, 13, (2, 32, 2), dtype=torch.uint8)
+    board = nib[..., 0] | (nib[..., 1] << 4)
+    flags = torch.tensor([0x80, 0x80], dtype=torch.uint8)
+    # Row 0 agrees (both move 10); Row 1 disagrees (SF=10, teacher=25)
+    moves = torch.tensor([[10, NO_MOVE, NO_MOVE], [10, NO_MOVE, NO_MOVE]], dtype=torch.long)
+    cps = torch.tensor([[100.0, 0.0, 0.0], [100.0, 0.0, 0.0]])
+    reply = torch.tensor([NO_MOVE, NO_MOVE], dtype=torch.long)
+    teacher = (
+        torch.tensor([[10] + [NO_MOVE] * 7, [25] + [NO_MOVE] * 7], dtype=torch.long),
+        torch.tensor([[1.0] + [0.0] * 7, [1.0] + [0.0] * 7]),
+        torch.tensor([[0.6, 0.3, 0.1], [0.6, 0.3, 0.1]]),
+    )
+    _, pol_loss, _, _ = compute_losses(
+        m,
+        board,
+        flags,
+        moves,
+        cps,
+        reply,
+        multipv_tau=0.0,
+        teacher=teacher,
+        teacher_policy=1.0,
+        teacher_disagree_sf=0.5,
+    )
+    pol_logits, _ = m(board, flags)
+    sf_vec = torch.nn.functional.cross_entropy(pol_logits.float(), moves[:, 0], reduction="none")
+    t_vec = teacher_policy_loss(pol_logits.float(), teacher[0], teacher[1], reduction="none")
+    expected = 0.5 * (t_vec[0] + 0.5 * sf_vec[1] + 0.5 * t_vec[1])
+    assert float(pol_loss.detach()) == pytest.approx(float(expected.detach()), rel=1e-5)
+
+    # Async prefetch produces bit-for-bit identical weights to synchronous iteration
+    jsonl = tmp_path / "pf.jsonl"
+    with jsonl.open("w", encoding="utf-8") as f:
+        for i in range(24):
+            obj = {
+                "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -",
+                "evals": [{"depth": 22, "pvs": [{"cp": 20 + i, "line": "e2e4 e7e5"}]}],
+            }
+            f.write(json.dumps(obj) + "\n")
+    build_shards(
+        jsonl,
+        tmp_path / "shards",
+        min_depth=20,
+        num_shards=2,
+        val_permille=100,
+        workers=1,
+        progress=False,
+    )
+    shards, valid = open_shards(tmp_path / "shards")
+    kw = dict(max_steps=8, bs=4, eval_every=4, puzzle_eval=0, compile_model=False, seed=11)
+    torch.manual_seed(0)
+    m_sync = ChessTransformer(cfg)
+    train_model(m_sync, shards, valid, prefetch=False, **kw)
+    torch.manual_seed(0)
+    m_async = ChessTransformer(cfg)
+    train_model(m_async, shards, valid, prefetch=True, **kw)
+    for (name, a), b in zip(
+        m_sync.state_dict().items(), m_async.state_dict().values(), strict=True
+    ):
+        assert torch.allclose(a, b, atol=1e-6), name

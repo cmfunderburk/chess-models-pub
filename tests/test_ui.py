@@ -1,11 +1,12 @@
 """UI logic, driven by synthetic events under SDL's dummy video driver."""
 
 import chess
-import pygame
 import pytest
 
-from chess_platform.engines import GreedyEngine, RandomEngine
-from chess_platform.ui.app import HEIGHT, WIDTH, ChessApp
+pygame = pytest.importorskip("pygame", reason="needs the optional `ui` extra")
+
+from chess_platform.engines import GreedyEngine, RandomEngine  # noqa: E402
+from chess_platform.ui.app import HEIGHT, WIDTH, ChessApp  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

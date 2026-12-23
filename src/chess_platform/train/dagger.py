@@ -50,8 +50,9 @@ from ..nn.lc0_net import load_lc0_npz, masks_to_tensor
 from ..nn.moves import NO_MOVE, legal_moves_encoded, pack_board, pack_fen
 from ..nn.transformer import load_checkpoint
 from .bt4_labels import LABEL_DTYPE, record_board
-from .data import WP_K
 from .eval_db import MAX_FINITE_CP, RECORD_DTYPE
+
+WP_K = 0.00368208
 
 # ---- players -------------------------------------------------------------------------
 

@@ -257,3 +257,46 @@ def legal_moves_encoded(board: chess.Board) -> tuple[list[chess.Move], np.ndarra
     moves = list(board.legal_moves)
     indices = np.fromiter((encode_move(m, black) for m in moves), dtype=np.int64, count=len(moves))
     return moves, indices
+
+
+def _build_mirror_move_lut() -> np.ndarray:
+    """Horizontal file-mirror (`a<->h`, `sq ^ 7`) LUT over all `N_MOVES = 4168` indices."""
+    lut = np.empty(N_MOVES, dtype=np.int64)
+    for idx in range(N_BASE_MOVES):
+        f_sq, t_sq = divmod(idx, 64)
+        lut[idx] = (f_sq ^ 7) * 64 + (t_sq ^ 7)
+    for ff in range(8):
+        for df_idx in range(3):
+            for pk in range(3):
+                src = N_BASE_MOVES + ff * 9 + df_idx * 3 + pk
+                dst = N_BASE_MOVES + (7 - ff) * 9 + (2 - df_idx) * 3 + pk
+                lut[src] = dst
+    return lut
+
+
+MIRROR_MOVE_LUT: np.ndarray = _build_mirror_move_lut()
+
+
+def mirror_packed_boards(boards: np.ndarray) -> np.ndarray:
+    """Horizontally mirror nibble-packed `uint8[..., 32]` boards (`file -> 7 - file`)."""
+    b = np.asarray(boards, dtype=np.uint8)
+    orig_shape = b.shape
+    swapped = ((b & 0x0F) << 4) | (b >> 4)
+    return swapped.reshape(-1, 8, 4)[:, :, ::-1].reshape(orig_shape).copy()
+
+
+def mirror_flags(flags: np.ndarray) -> np.ndarray:
+    """Horizontally mirror `flags` byte for castling-free boards (flips legal EP file)."""
+    fl = np.asarray(flags, dtype=np.uint8)
+    ep = fl >> 4
+    flipped = np.where(ep < 8, ((7 - ep) << 4).astype(np.uint8), fl)
+    return np.where((fl & 0x0F) == 0, flipped, fl)
+
+
+def mirror_move_indices(indices: np.ndarray) -> np.ndarray:
+    """Horizontally mirror encoded move indices (`0..4167`), preserving `NO_MOVE`."""
+    arr = np.asarray(indices)
+    valid = (arr >= 0) & (arr < N_MOVES)
+    safe = np.where(valid, arr, 0).astype(np.int64)
+    mapped = MIRROR_MOVE_LUT[safe]
+    return np.where(valid, mapped, arr).astype(arr.dtype)
