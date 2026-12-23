@@ -24,17 +24,19 @@ Download DeepMind's 10,000-puzzle test set and curated checkpoints, then evaluat
 
 ```sh
 uv run python scripts/download_puzzles.py
-uv run python scripts/download_models.py lp1m-4x160x8 lp-8x4r tx-9m-teacher-c2
+uv run python scripts/download_models.py lp3.5m-6x256x4 rl-lp3.5m-sp lp1m-4x160x8
 
-uv run chess-puzzles transformer:model=lp1m-4x160x8,device=cpu
-uv run chess-puzzles transformer:model=lp1m-4x160x8,top_k=3,device=cpu
+uv run chess-puzzles transformer:model=lp3.5m-6x256x4,device=cpu
+uv run chess-puzzles transformer:model=lp3.5m-6x256x4,top_k=3,device=cpu
 ```
 
 Serve any checkpoint over the Universal Chess Interface (UCI) for CuteChess, En Croissant, BanksiaGUI, or lichess-bot (`TopK` and `Loops` are exposed via `setoption`):
 
 ```sh
-uv run chess-uci --model lp1m-4x160x8 --device cpu
+uv run chess-uci --model lp3.5m-6x256x4 --device cpu --top-k 3
 ```
+
+Post-training quantization (`INT6` near-lossless ~0.75 B/param, `INT8`, `INT4`) is implemented in `src/chess_platform/nn/quant.py` and loaded transparently by `load_checkpoint()`.
 
 ## Arena Calibration
 
@@ -101,10 +103,23 @@ uv run python -m chess_platform.train.train_transformer lp1m-4x160x8 \
     --opt muon --steps 73242 --bs 2048 --lr 2e-3 --ema-decay 0.9995 \
     --teacher-policy 1.0 --teacher-value 0.5
 
-# 4. Stockfish-only training (exact AdamW vs. Muon comparison arm)
+# 4. 3.39M looped flagship (6x256 x 4 loops, FFN rank-4 LoRA, 150M BT4)
+uv run python -m chess_platform.train.train_transformer lp3.5m-6x256x4 \
+    --data data/datasets/eval-d20-full --labels data/datasets/eval-d20-full-bt4 \
+    --d-model 256 --layers 6 --heads 16 --d-ff 320 \
+    --schedule '0-5*4' --relax --relax-rank 0 --relax-ffn-rank 4 --accum 4 \
+    --opt muon --steps 73242 --bs 2048 --lr 2e-3 --ema-decay 0.9995 \
+    --teacher-policy 1.0 --teacher-value 0.5
+
+# 5. Outcome PPO self-play fine-tune (separate critic + detached val_head)
+uv run python -m chess_platform.train.rl_selfplay rl-lp3.5m-sp \
+    --init data/models/lp3.5m-6x256x4.pt --critic separate \
+    --val-head-ref-mix 1.0 --games-per-iter 1024
+
+# 6. Stockfish-only training (exact AdamW vs. Muon comparison arm)
 uv run python -m chess_platform.train.train_transformer tx-1m-deep-8h-muon \
     --data data/datasets/eval-d20-full --preset 1m-deep --heads 8 \
     --opt muon --steps 48828 --bs 2048 --lr 2e-3 --ema-decay 0.9995
 ```
 
-Training supports `bf16`, `torch.compile`, EMA weight tracking, graceful `SIGTERM` checkpointing, and `--resume`. Checkpoints are written to `data/models/<name>.pt` (best validation loss) and `data/models/<name>-last.pt`.
+Training supports `bf16`, `torch.compile`, EMA weight tracking, `MuonPlus` (`--muon-split --muon-polar --cautious-wd`), castling-free horizontal mirroring (`--hflip-prob 0.5`), 0-ply `Q(s, a)` heads (`--q-head`), learnable `--residual-decay`, warm-optimizer WSD branching (`--save-state` / `--branch-from`), graceful `SIGTERM` checkpointing, and `--resume`. Cross-loop sparse FFN transcoders (M1) are scaffolded in `src/chess_platform/eval/transcoder.py`, and balanced UHO opening evaluation uses [data/books/eval-uho-90-160-300.epd](../data/books/eval-uho-90-160-300.epd). Checkpoints are written to `data/models/<name>.pt` (best validation loss) and `data/models/<name>-last.pt`.
