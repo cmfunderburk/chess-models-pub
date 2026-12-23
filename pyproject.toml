@@ -1,6 +1,6 @@
 [project]
 name = "searchless-chess-transformers"
-version = "0.1.0"
+version = "0.2.0"
 description = "Compact searchless Policy+Value chess transformers, weight-tied looping, mechanistic interpretability, and playable UCI/GUI tools."
 readme = "README.md"
 license = "GPL-3.0-or-later"

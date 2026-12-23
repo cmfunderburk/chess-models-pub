@@ -1,6 +1,6 @@
 # Reproducibility Guide
 
-Everything required to verify published checkpoints, reproduce benchmark numbers, calibrate arena ratings, or train models from scratch is included in this repository.
+Everything required to verify published checkpoints, reproduce benchmark numbers, calibrate arena ratings, or train models from scratch is included in this repository. The raw arena results and the analysis scripts behind the interpretability write-ups and figures are not.
 
 ## Environment Setup
 

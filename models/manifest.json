@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "checkpoint_format": "chess-platform/transformer/1",
-  "release_tag": "v0.1.0",
+  "release_tag": "v0.2.0",
   "github_repo": "cmfunderburk/chess-models-pub",
   "huggingface_repo": "",
   "rating_scale": {
@@ -14,6 +14,7 @@
     {
       "id": "lp-8x4r",
       "file": "lp-8x4r.pt",
+      "release_tag": "v0.1.0",
       "group": "frontier",
       "status": "released",
       "summary": "Flagship ~1M single-pass looped transformer (8 blocks x 4 loops, relaxed sharing + rank-4 Q/K LoRA, BT4 labels, 150M pos).",
@@ -71,10 +72,16 @@
         "d_ff": 144,
         "d_pol": 64,
         "value_bins": 64,
+        "value_bin_mode": "linear",
+        "val_queries": 1,
         "smolgen_dim": 0,
         "smolgen_compress": 8,
         "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
         "use_reply_head": true,
+        "use_wdl_head": false,
+        "use_q_head": false,
+        "residual_decay": false,
         "dropout": 0.0
       },
       "training": {
@@ -85,8 +92,8 @@
       "metrics": {
         "puzzles_10k": 78.57,
         "puzzles_10k_top_k3": 86.81,
-        "elo_single_pass": 1947,
-        "elo_ci95": 18,
+        "elo_single_pass": 1948,
+        "elo_ci95": 17,
         "cpu_ms_per_move": 15.2
       },
       "urls": {
@@ -97,6 +104,7 @@
     {
       "id": "lp-8x3",
       "file": "lp-8x3.pt",
+      "release_tag": "v0.1.0",
       "group": "frontier",
       "status": "released",
       "summary": "Strict weight-tied 1M transformer (8 blocks x 3 loops, 24 effective layers, BT4 labels, 150M pos).",
@@ -121,10 +129,16 @@
         "d_ff": 144,
         "d_pol": 64,
         "value_bins": 64,
+        "value_bin_mode": "linear",
+        "val_queries": 1,
         "smolgen_dim": 0,
         "smolgen_compress": 8,
         "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
         "use_reply_head": true,
+        "use_wdl_head": false,
+        "use_q_head": false,
+        "residual_decay": false,
         "dropout": 0.0
       },
       "training": {
@@ -135,7 +149,7 @@
       "metrics": {
         "puzzles_10k": 77.37,
         "puzzles_10k_top_k3": 85.84,
-        "elo_single_pass": 1927,
+        "elo_single_pass": 1928,
         "elo_ci95": 18,
         "cpu_ms_per_move": 10.6
       },
@@ -147,6 +161,7 @@
     {
       "id": "lp-8x2",
       "file": "lp-8x2.pt",
+      "release_tag": "v0.1.0",
       "group": "interpretability",
       "status": "released",
       "summary": "Strict weight-tied 1M transformer (8 blocks x 2 loops, 16 effective layers); looping progression midpoint.",
@@ -171,10 +186,16 @@
         "d_ff": 144,
         "d_pol": 64,
         "value_bins": 64,
+        "value_bin_mode": "linear",
+        "val_queries": 1,
         "smolgen_dim": 0,
         "smolgen_compress": 8,
         "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
         "use_reply_head": true,
+        "use_wdl_head": false,
+        "use_q_head": false,
+        "residual_decay": false,
         "dropout": 0.0
       },
       "training": {
@@ -185,7 +206,7 @@
       "metrics": {
         "puzzles_10k": 76.71,
         "puzzles_10k_top_k3": 85.15,
-        "elo_single_pass": 1888,
+        "elo_single_pass": 1889,
         "elo_ci95": 19,
         "cpu_ms_per_move": null
       },
@@ -197,6 +218,7 @@
     {
       "id": "ab-8h-muon",
       "file": "ab-8h-muon.pt",
+      "release_tag": "v0.1.0",
       "group": "frontier",
       "status": "released",
       "summary": "Unlooped 1M baseline (8L x d=128, 8H, BT4 labels, 150M pos) \u2014 exact single-pass control for lp-8x2/3/4r.",
@@ -221,10 +243,16 @@
         "d_ff": 144,
         "d_pol": 64,
         "value_bins": 64,
+        "value_bin_mode": "linear",
+        "val_queries": 1,
         "smolgen_dim": 0,
         "smolgen_compress": 8,
         "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
         "use_reply_head": true,
+        "use_wdl_head": false,
+        "use_q_head": false,
+        "residual_decay": false,
         "dropout": 0.0
       },
       "training": {
@@ -235,8 +263,8 @@
       "metrics": {
         "puzzles_10k": 75.46,
         "puzzles_10k_top_k3": 83.38,
-        "elo_single_pass": 1849,
-        "elo_ci95": 19,
+        "elo_single_pass": 1850,
+        "elo_ci95": 18,
         "cpu_ms_per_move": 3.9
       },
       "urls": {
@@ -247,6 +275,7 @@
     {
       "id": "sz-2m",
       "file": "sz-2m.pt",
+      "release_tag": "v0.1.0",
       "group": "frontier",
       "status": "released",
       "summary": "1.89M unlooped transformer (8L x d=160, 10H, BT4 labels, 150M pos); matched-Elo width-vs-depth pair for lp-8x4r.",
@@ -271,10 +300,16 @@
         "d_ff": 256,
         "d_pol": 64,
         "value_bins": 64,
+        "value_bin_mode": "linear",
+        "val_queries": 1,
         "smolgen_dim": 0,
         "smolgen_compress": 8,
         "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
         "use_reply_head": true,
+        "use_wdl_head": false,
+        "use_q_head": false,
+        "residual_decay": false,
         "dropout": 0.0
       },
       "training": {
@@ -285,8 +320,8 @@
       "metrics": {
         "puzzles_10k": 78.3,
         "puzzles_10k_top_k3": 86.14,
-        "elo_single_pass": 1942,
-        "elo_ci95": 17,
+        "elo_single_pass": 1944,
+        "elo_ci95": 16,
         "cpu_ms_per_move": 5.8
       },
       "urls": {
@@ -297,6 +332,7 @@
     {
       "id": "sz-3.5m",
       "file": "sz-3.5m.pt",
+      "release_tag": "v0.1.0",
       "group": "frontier",
       "status": "released",
       "summary": "3.44M unlooped transformer (10L x d=192, 12H, BT4 labels, 150M pos).",
@@ -321,10 +357,16 @@
         "d_ff": 320,
         "d_pol": 64,
         "value_bins": 64,
+        "value_bin_mode": "linear",
+        "val_queries": 1,
         "smolgen_dim": 0,
         "smolgen_compress": 8,
         "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
         "use_reply_head": true,
+        "use_wdl_head": false,
+        "use_q_head": false,
+        "residual_decay": false,
         "dropout": 0.0
       },
       "training": {
@@ -335,8 +377,9 @@
       "metrics": {
         "puzzles_10k": 81.21,
         "puzzles_10k_top_k3": 88.54,
-        "elo_single_pass": 2000,
-        "elo_ci95": 18,
+        "elo_single_pass": 2001,
+        "elo_ci95": 17,
+        "elo_top_k3": 2161,
         "cpu_ms_per_move": 9.1
       },
       "urls": {
@@ -347,9 +390,10 @@
     {
       "id": "tx-9m-teacher-c2",
       "file": "tx-9m-teacher-c2.pt",
+      "release_tag": "v0.1.0",
       "group": "frontier",
       "status": "released",
-      "summary": "Strongest standalone model (9.40M, 14L x d=256, 16H, Stockfish d20+ MultiPV labels, ~400M pos).",
+      "summary": "Strongest unlooped model (9.40M, 14L x d=256, 16H, Stockfish d20+ MultiPV labels, ~400M pos).",
       "size_bytes": 37913491,
       "sha256": "8f922467b99fea56832a18c672c49a0a8222ee1f101d6106d20b2a0445e155e0",
       "params_inference": 9402275,
@@ -371,10 +415,16 @@
         "d_ff": 512,
         "d_pol": 128,
         "value_bins": 64,
+        "value_bin_mode": "linear",
+        "val_queries": 1,
         "smolgen_dim": 0,
         "smolgen_compress": 8,
         "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
         "use_reply_head": true,
+        "use_wdl_head": false,
+        "use_q_head": false,
+        "residual_decay": false,
         "dropout": 0.0
       },
       "training": {
@@ -385,9 +435,9 @@
       "metrics": {
         "puzzles_10k": 85.98,
         "puzzles_10k_top_k3": 91.69,
-        "elo_single_pass": 2126,
-        "elo_ci95": 24,
-        "elo_top_k3": 2253,
+        "elo_single_pass": 2121,
+        "elo_ci95": 19,
+        "elo_top_k3": 2252,
         "cpu_ms_per_move": 19.5
       },
       "urls": {
@@ -398,6 +448,7 @@
     {
       "id": "tx-1m-deep-8h",
       "file": "tx-1m-deep-8h.pt",
+      "release_tag": "v0.1.0",
       "group": "interpretability",
       "status": "released",
       "summary": "Controlled optimizer pair (AdamW arm): 8L x d=128, 8H, Stockfish d20+ 100M pos, seed 0.",
@@ -422,10 +473,16 @@
         "d_ff": 144,
         "d_pol": 64,
         "value_bins": 64,
+        "value_bin_mode": "linear",
+        "val_queries": 1,
         "smolgen_dim": 0,
         "smolgen_compress": 8,
         "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
         "use_reply_head": true,
+        "use_wdl_head": false,
+        "use_q_head": false,
+        "residual_decay": false,
         "dropout": 0.0
       },
       "training": {
@@ -448,6 +505,7 @@
     {
       "id": "tx-1m-deep-8h-muon",
       "file": "tx-1m-deep-8h-muon.pt",
+      "release_tag": "v0.1.0",
       "group": "interpretability",
       "status": "released",
       "summary": "Controlled optimizer pair (Muon arm): identical arch/data/seed to tx-1m-deep-8h, Muon on 2D block weights.",
@@ -472,10 +530,16 @@
         "d_ff": 144,
         "d_pol": 64,
         "value_bins": 64,
+        "value_bin_mode": "linear",
+        "val_queries": 1,
         "smolgen_dim": 0,
         "smolgen_compress": 8,
         "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
         "use_reply_head": true,
+        "use_wdl_head": false,
+        "use_q_head": false,
+        "residual_decay": false,
         "dropout": 0.0
       },
       "training": {
@@ -498,6 +562,7 @@
     {
       "id": "lp1m-4x160x8",
       "file": "lp1m-4x160x8.pt",
+      "release_tag": "v0.1.0",
       "group": "frontier",
       "status": "released",
       "summary": "Strict <1M flagship (0.964M inf / 0.984M total, 4 blocks x 8 loops = 32L, d=160, FFN rank-4 LoRA relaxation, BT4 labels, 150M pos).",
@@ -555,10 +620,16 @@
         "d_ff": 160,
         "d_pol": 64,
         "value_bins": 64,
+        "value_bin_mode": "linear",
+        "val_queries": 1,
         "smolgen_dim": 0,
         "smolgen_compress": 8,
         "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
         "use_reply_head": true,
+        "use_wdl_head": false,
+        "use_q_head": false,
+        "residual_decay": false,
         "dropout": 0.0
       },
       "training": {
@@ -569,8 +640,8 @@
       "metrics": {
         "puzzles_10k": 77.06,
         "puzzles_10k_top_k3": 86.51,
-        "elo_single_pass": 1941,
-        "elo_ci95": 20,
+        "elo_single_pass": 1943,
+        "elo_ci95": 19,
         "cpu_ms_per_move": 16.2
       },
       "urls": {
@@ -581,9 +652,10 @@
     {
       "id": "lp750-7x4r",
       "file": "lp750-7x4r.pt",
+      "release_tag": "v0.1.0",
       "group": "frontier",
       "status": "released",
-      "summary": "0.77M looped relaxed transformer (7 blocks x 4 loops = 28L, d=112, rank-4 Q/K LoRA, BT4 labels, 150M pos) \u2014 beats unlooped 1.04M by +44 Elo.",
+      "summary": "0.77M looped relaxed transformer (7 blocks x 4 loops = 28L, d=112, rank-4 Q/K LoRA, BT4 labels, 150M pos) \u2014 beats unlooped 1.04M by +50 Elo.",
       "size_bytes": 3171012,
       "sha256": "df22d95a970b2454fe2cf40b6e154ab87f98937aef306b66b0656916e1088dde",
       "params_inference": 768439,
@@ -634,10 +706,16 @@
         "d_ff": 120,
         "d_pol": 64,
         "value_bins": 64,
+        "value_bin_mode": "linear",
+        "val_queries": 1,
         "smolgen_dim": 0,
         "smolgen_compress": 8,
         "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
         "use_reply_head": true,
+        "use_wdl_head": false,
+        "use_q_head": false,
+        "residual_decay": false,
         "dropout": 0.0
       },
       "training": {
@@ -648,12 +726,267 @@
       "metrics": {
         "puzzles_10k": 75.23,
         "puzzles_10k_top_k3": 84.68,
-        "elo_single_pass": 1899,
+        "elo_single_pass": 1900,
         "elo_ci95": 24,
         "cpu_ms_per_move": 13.5
       },
       "urls": {
         "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.1.0/lp750-7x4r.pt",
+        "huggingface": null
+      }
+    },
+    {
+      "id": "rl-lp1m-sp2",
+      "file": "rl-lp1m-sp2.pt",
+      "release_tag": "v0.2.0",
+      "group": "frontier",
+      "status": "released",
+      "summary": "Strict <1M outcome-RL flagship (0.964M inf, lp1m-4x160x8 + 164k pure self-play PPO games with separate critic & detached val_head) \u2014 +32 Elo over SL single-pass.",
+      "size_bytes": 3965444,
+      "sha256": "1b31afa4a99c91efed55ba21412489e1755acd3bf30b805b4991f34cda628247",
+      "params_inference": 963939,
+      "params_total": 984419,
+      "effective_depth": 32,
+      "arch": {
+        "d_model": 160,
+        "n_layers": 4,
+        "n_loops": 1,
+        "n_prelude": 0,
+        "n_coda": 0,
+        "recall": "none",
+        "loop_emb": true,
+        "schedule": [
+          0,
+          1,
+          2,
+          3,
+          0,
+          1,
+          2,
+          3,
+          0,
+          1,
+          2,
+          3,
+          0,
+          1,
+          2,
+          3,
+          0,
+          1,
+          2,
+          3,
+          0,
+          1,
+          2,
+          3,
+          0,
+          1,
+          2,
+          3,
+          0,
+          1,
+          2,
+          3
+        ],
+        "relax_norm_bias": true,
+        "relax_rank": 0,
+        "relax_ffn_rank": 4,
+        "n_heads": 10,
+        "d_ff": 160,
+        "d_pol": 64,
+        "value_bins": 64,
+        "value_bin_mode": "linear",
+        "val_queries": 1,
+        "smolgen_dim": 0,
+        "smolgen_compress": 8,
+        "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
+        "use_reply_head": true,
+        "use_wdl_head": false,
+        "use_q_head": false,
+        "residual_decay": false,
+        "dropout": 0.0
+      },
+      "training": {
+        "teacher": "Self-play outcome PPO (164k games, from lp1m-4x160x8)",
+        "positions_seen": 10700000,
+        "optimizer": "AdamW (separate critic)"
+      },
+      "metrics": {
+        "puzzles_10k": 76.52,
+        "puzzles_10k_top_k3": 84.72,
+        "elo_single_pass": 1975,
+        "elo_ci95": 22,
+        "cpu_ms_per_move": 16.2
+      },
+      "urls": {
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.2.0/rl-lp1m-sp2.pt",
+        "huggingface": null
+      }
+    },
+    {
+      "id": "lp3.5m-6x256x4",
+      "file": "lp3.5m-6x256x4.pt",
+      "release_tag": "v0.2.0",
+      "group": "frontier",
+      "status": "released",
+      "summary": "3.395M looped transformer (6 blocks x 4 loops = 24L, d=256, 16H, FFN rank-4 LoRA, BT4 labels, 150M pos) \u2014 +100 Elo over sz-3.5m, 2224 \u00b1 48 Elo with top_k=3.",
+      "size_bytes": 13747170,
+      "sha256": "c5d3f6660745244846748ed035085285d50f014c9514d3852fe968b63704e81f",
+      "params_inference": 3394947,
+      "params_total": 3427715,
+      "effective_depth": 24,
+      "arch": {
+        "d_model": 256,
+        "n_layers": 6,
+        "n_loops": 1,
+        "n_prelude": 0,
+        "n_coda": 0,
+        "recall": "none",
+        "loop_emb": true,
+        "schedule": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "relax_norm_bias": true,
+        "relax_rank": 0,
+        "relax_ffn_rank": 4,
+        "n_heads": 16,
+        "d_ff": 320,
+        "d_pol": 64,
+        "value_bins": 64,
+        "value_bin_mode": "linear",
+        "val_queries": 1,
+        "smolgen_dim": 0,
+        "smolgen_compress": 8,
+        "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
+        "use_reply_head": true,
+        "use_wdl_head": false,
+        "use_q_head": false,
+        "residual_decay": false,
+        "dropout": 0.0
+      },
+      "training": {
+        "teacher": "BT4 policytune-332 + Stockfish d20+",
+        "positions_seen": 150000000,
+        "optimizer": "Muon + AdamW"
+      },
+      "metrics": {
+        "puzzles_10k": 83.71,
+        "puzzles_10k_top_k3": 91.01,
+        "elo_single_pass": 2101,
+        "elo_ci95": 24,
+        "elo_top_k3": 2224,
+        "cpu_ms_per_move": 43.8
+      },
+      "urls": {
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.2.0/lp3.5m-6x256x4.pt",
+        "huggingface": null
+      }
+    },
+    {
+      "id": "rl-lp3.5m-sp",
+      "file": "rl-lp3.5m-sp.pt",
+      "release_tag": "v0.2.0",
+      "group": "frontier",
+      "status": "released",
+      "summary": "3.395M outcome-RL flagship (lp3.5m-6x256x4 + 112.6k pure self-play PPO games, iter 110 best, separate critic & detached val_head) \u2014 2143 Elo single-pass, roughly level with 9.4M tx-9m.",
+      "size_bytes": 13748492,
+      "sha256": "abb75b0a9e25af2a26c352566779137719dab682521e0c1b1f5e8e0b3ff560f3",
+      "params_inference": 3394947,
+      "params_total": 3427715,
+      "effective_depth": 24,
+      "arch": {
+        "d_model": 256,
+        "n_layers": 6,
+        "n_loops": 1,
+        "n_prelude": 0,
+        "n_coda": 0,
+        "recall": "none",
+        "loop_emb": true,
+        "schedule": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "relax_norm_bias": true,
+        "relax_rank": 0,
+        "relax_ffn_rank": 4,
+        "n_heads": 16,
+        "d_ff": 320,
+        "d_pol": 64,
+        "value_bins": 64,
+        "value_bin_mode": "linear",
+        "val_queries": 1,
+        "smolgen_dim": 0,
+        "smolgen_compress": 8,
+        "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
+        "use_reply_head": true,
+        "use_wdl_head": false,
+        "use_q_head": false,
+        "residual_decay": false,
+        "dropout": 0.0
+      },
+      "training": {
+        "teacher": "Self-play outcome PPO (112,640 games, from lp3.5m-6x256x4)",
+        "positions_seen": 7751758,
+        "optimizer": "AdamW (separate critic)"
+      },
+      "metrics": {
+        "puzzles_10k": 82.15,
+        "puzzles_10k_top_k3": 89.82,
+        "elo_single_pass": 2143,
+        "elo_ci95": 30,
+        "cpu_ms_per_move": 43.8
+      },
+      "urls": {
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.2.0/rl-lp3.5m-sp.pt",
         "huggingface": null
       }
     }

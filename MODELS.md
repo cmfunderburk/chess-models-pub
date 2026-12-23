@@ -39,7 +39,7 @@ The published suite isolates single variables across matched architectures and d
 | Looping at 3.4M | `sz-3.5m` vs. `lp3.5m-6x256x4` | Matched ~3.4M unlooped (`10L × d=192`) vs. looped (`6L × d=256 × 4`, FFN r4) on identical 150M BT4 data (+100 Elo 1p, +63 Elo `k=3`, ties `9.4M tx-9m` on Chess960). |
 | Pre- vs. Post-RL | `lp3.5m-6x256x4` vs. `rl-lp3.5m-sp` | Exact SL → outcome PPO pair (+42 Elo combined, 82–89% causal recovery in shared multi-loop weights, Platonic frame preserved `tr(R)/d = 0.998`, elevated false-refutation `t2` margin lift). |
 | Width vs. depth | `lp-8x4r` vs. `sz-2m` | Narrow deep looped (`d=128`, 32L, 1.14M) vs. wider shallow (`d=160`, 8L, 1.89M) at matched ~1945 Elo; 11.6% puzzle disagreement. |
-| Looped relaxation | `lp1m-4x160x8` vs. `lp-8x4r` | Wide `4×160` × 8 loops with FFN LoRA (0.96M) vs. `8×128` × 4 loops with Q/K LoRA (1.14M) at 32 effective layers (4-loop INT4/INT3 resilience vs. 8-loop INT3 bias collapse). |
+| Looped relaxation | `lp1m-4x160x8` vs. `lp-8x4r` | Wide `4×160` × 8 loops with FFN LoRA (0.96M) vs. `8×128` × 4 loops with Q/K LoRA (1.14M) at 32 effective layers (the 4-loop net loses less at INT4; the 8-loop net collapses at INT3). |
 | Parameter scale | `lp750-7x4r` through `tx-9m-teacher-c2` | 0.77M to 9.40M inference parameters under the same tokenizer and head design. |
 
 ## Hosting and Inspection

@@ -1,8 +1,8 @@
 # Searchless Chess Transformers
 
-> **Authorship & Verification Note:** Coding and write-up drafting were heavily assisted by Claude and Gemini agents under my direction and review. All benchmark numbers and figures below are mechanically reproduced from the committed evaluation runs, though much is still open to change as I continue working here.
+> **Authorship & Verification Note:** Coding and write-up drafting were heavily assisted by Claude and Gemini agents under my direction and review. Benchmark numbers and figures come from saved evaluation runs, which are not included in this repository. Much is still open to change as I continue working here.
 
-How compressible is chess in a neural network that evaluates each board in a single forward pass, and what circuits form inside compressed chess models? This repository releases 14 pretrained checkpoints, playable engines, evaluation benchmarks, and mechanistic interpretability studies for a family of compact 64-square Policy+Value transformers ranging from 0.77M to 9.40M parameters. Without tree search, a relaxed weight-tied looped transformer strictly under 1M total parameters (`lp1m-4x160x8`) reaches 1943 Elo (1975 Elo after pure outcome PPO, `rl-lp1m-sp2`), matching an unlooped 1.9M network while quantizing near-losslessly to 6 bits (0.70 MB on disk). Scaling the same relaxed looping design to 3.39M parameters (`lp3.5m-6x256x4`) adds +100 Elo over a parameter-matched unlooped model (`62.3%` head-to-head over 200 games, `z = 4.6`; `2101` single-pass, **`2224` `top_k=3`**—clearing `stockfish:skill=8` at 3.4M), and pure outcome PPO (`rl-lp3.5m-sp`) lifts single-pass play to **`2143 ± 30` Elo** in the combined fit, roughly matching our 9.40M unlooped teacher.
+How compressible is chess in a neural network that evaluates each board in a single forward pass, and what circuits form inside compressed chess models? This repository releases 14 pretrained checkpoints, playable engines, evaluation benchmarks, and mechanistic interpretability studies for a family of compact 64-square Policy+Value transformers ranging from 0.77M to 9.40M parameters. Without tree search, a relaxed weight-tied looped transformer strictly under 1M total parameters (`lp1m-4x160x8`) reaches 1943 Elo (1975 Elo after pure outcome PPO, `rl-lp1m-sp2`), matching an unlooped 1.9M network while quantizing near-losslessly to 6 bits (0.70 MB on disk). Scaling the same relaxed looping design to 3.39M parameters (`lp3.5m-6x256x4`) adds +100 Elo over a parameter-matched unlooped model (`62.3%` head-to-head over 200 games, `z = 4.6`; `2101` single-pass, **`2224` `top_k=3`**, about level with `stockfish:skill=8`), and pure outcome PPO (`rl-lp3.5m-sp`) lifts single-pass play to **`2143 ± 30` Elo** in the combined fit, roughly matching our 9.40M unlooped teacher.
 
 <p align="center">
   <img src="figures/fig01_compression_frontier.png" width="100%" alt="Compression frontier of searchless chess transformers across parameters and bytes">
@@ -48,11 +48,13 @@ See [MODELS.md](MODELS.md) for the complete checkpoint catalog, controlled inter
 
 The project findings are organized into four essays and a reproducibility guide:
 
-1. **[Scaling, Looping, and Outcome RL](writeups/01-scaling-looping-and-rl.md)** covers the parameter scaling frontier, negative results at 1M parameters, relaxed weight-tied looping at 1M and 3.4M (`lp3.5m-6x256x4` +100 Elo 1-pass and clearing 2200 `top_k=3`), outcome PPO scaling to 3.4M (`rl-lp3.5m-sp`, 2143 ± 30 Elo), and the pre-12M upgrade screen (`0-ply Q(s, a)`, `MuonPlus`, `hflip`).
+1. **[Scaling, Looping, and Outcome RL](writeups/01-scaling-looping-and-rl.md)** covers the parameter scaling frontier, negative results at 1M parameters, relaxed weight-tied looping at 1M and 3.4M (`lp3.5m-6x256x4` +100 Elo 1-pass, 2224 ± 48 with `top_k=3`), outcome PPO scaling to 3.4M (`rl-lp3.5m-sp`, 2143 ± 30 Elo), and the pre-12M upgrade screen (`0-ply Q(s, a)`, `MuonPlus`, `hflip`).
 2. **[Inside a 1M Looped Chess Transformer](writeups/02-interpretability.md)** examines single-variable controlled 1M checkpoints: how Muon prevents boundary rank collapse, emergent 2D chess geometry in learned attention biases, algorithmic phases across loops, blunder causal patching, and how those diagnoses predicted feed-forward LoRA relaxation.
 3. **[Compression and Representation](writeups/03-compression-and-knowledge.md)** investigates how far chess compresses in bits, lookahead, and generalization: the INT6 near-lossless floor, 11.7× to 23.4× parameter leverage from combining looping with one-ply lookahead, a 3-seed ensemble test at 1M, Foresight vs. Recognition across 270× scale, anti-nested endgames, and **Chess960 OOD generalization** (where 3.4M looped ties 9.4M unlooped).
 4. **[Looped Dynamics, Binding, and Platonic Geometry](writeups/05-looped-dynamics-binding-and-geometry.md)** extends mechanistic interpretability to 3.4M looped nets: 4-loop quantization resilience vs. 8-loop INT3 bias collapse, causal 3-ply backward induction, True vs. False Refutation controls in SL vs. RL, Loop 2–3 binding-conflict probing (`0.805`–`0.810` AUROC) and Loop-2 recall for candidate-conditioned branching, and **Plato's Key** cross-architecture counterfactual key swaps (`Pawn-1M → lp3.5m` 74–77% whole-board vs. 4.4% random rotation) plus leave-one-out Chess Xenobrane geometry.
-5. **[Reproducibility Guide](writeups/04-reproducibility.md)** documents environment setup, dataset sharding, BT4 teacher labeling, training recipes, quantization, arena calibration, and figure regeneration.
+5. **[Reproducibility Guide](writeups/04-reproducibility.md)** documents environment setup, dataset sharding, BT4 teacher labeling, training recipes, quantization, and arena calibration.
+
+The analysis scripts behind the interpretability results and figures are not in this repository yet.
 
 ## Quickstart
 
@@ -94,15 +96,15 @@ uv run chess-arena transformer:model=lp1m-4x160x8,device=cpu stockfish:skill=8 \
 ├── figures/                      publication figures (PNG, SVG, PDF)
 ├── models/manifest.json          machine-readable checkpoint catalog and SHA-256 hashes
 ├── writeups/                     technical essays and reproducibility guide
-├── data/books/                   committed CC0 300-position balanced opening book
+├── data/books/                   two 300-position opening books, balanced and unbalanced (CC0)
 ├── scripts/                      checkpoint and puzzle download helpers
 ├── src/chess_platform/
-│   ├── nn/                       64-square Policy+Value transformer, move codec, Lc0 loader
-│   ├── engines/                  Engine protocol, TransformerBot, Lc0Bot, UCI client, registry
+│   ├── nn/                       64-square Policy+Value transformer, move codec, quantization, Lc0 loader
+│   ├── engines/                  Engine protocol, TransformerBot, PUCT search, Lc0Bot, UCI client, registry
 │   ├── uci_server.py             `chess-uci` standard UCI server
 │   ├── eval/                     DeepMind 10k-puzzle benchmark and Stockfish game auditor
 │   ├── arena/                    parallel round-robin runner and Bradley-Terry Elo fitter
-│   ├── train/                    Eval DB sharder, BT4 labeler, DAgger, Muon trainer
+│   ├── train/                    Eval DB sharder, BT4 labeler, DAgger, Muon trainer, PPO self-play
 │   └── ui/                       optional pygame-ce interactive board
 └── tests/                        pytest suite (Stockfish tests skip when binary is absent)
 ```
