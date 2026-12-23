@@ -4,6 +4,8 @@
 
 How compressible is chess in a neural network that evaluates each board in a single forward pass, and what circuits form inside compressed chess models? This repository releases 14 pretrained checkpoints, playable engines, evaluation benchmarks, and mechanistic interpretability studies for a family of compact 64-square Policy+Value transformers ranging from 0.77M to 9.40M parameters. Without tree search, a relaxed weight-tied looped transformer strictly under 1M total parameters (`lp1m-4x160x8`) reaches 1943 Elo (1975 Elo after pure outcome PPO, `rl-lp1m-sp2`), matching an unlooped 1.9M network while quantizing near-losslessly to 6 bits (0.70 MB on disk). Scaling the same relaxed looping design to 3.39M parameters (`lp3.5m-6x256x4`) adds +100 Elo over a parameter-matched unlooped model (`62.3%` head-to-head over 200 games, `z = 4.6`; `2101` single-pass, **`2224` `top_k=3`**, about level with `stockfish:skill=8`), and pure outcome PPO (`rl-lp3.5m-sp`) lifts single-pass play to **`2143 ± 30` Elo** in the combined fit, roughly matching our 9.40M unlooped teacher.
 
+**[Explore the interactive essay](https://cmfunderburk.github.io/chess-models-pub/)** to watch these networks think, one loop at a time.
+
 <p align="center">
   <img src="figures/fig01_compression_frontier.png" width="100%" alt="Compression frontier of searchless chess transformers across parameters and bytes">
 </p>
@@ -96,6 +98,7 @@ uv run chess-arena transformer:model=lp1m-4x160x8,device=cpu stockfish:skill=8 \
 ├── figures/                      publication figures (PNG, SVG, PDF)
 ├── models/manifest.json          machine-readable checkpoint catalog and SHA-256 hashes
 ├── writeups/                     technical essays and reproducibility guide
+├── docs/                         interactive essay, served by GitHub Pages
 ├── data/books/                   two 300-position opening books, balanced and unbalanced (CC0)
 ├── scripts/                      checkpoint and puzzle download helpers
 ├── src/chess_platform/
