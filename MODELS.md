@@ -1,24 +1,25 @@
 # Model Zoo and Checkpoint Catalog
 
-All 14 published checkpoints (`v0.1.0` and `v0.2.0`) are plain PyTorch state dicts (`format: "chess-platform/transformer/1"`) loaded with `weights_only=True`. Exact architectures, byte sizes, per-checkpoint release URLs, and SHA-256 digests live in [models/manifest.json](models/manifest.json).
+All 15 published checkpoints (`v0.1.0`, `v0.2.0`, and `v0.3.0`) are plain PyTorch state dicts (`format: "chess-platform/transformer/1"`) loaded with `weights_only=True`. Exact architectures, byte sizes, per-checkpoint release URLs, and SHA-256 digests live in [models/manifest.json](models/manifest.json).
 
 Download checkpoints and verify checksums with:
 
 ```sh
 uv run python scripts/download_models.py --list
-uv run python scripts/download_models.py lp3.5m-6x256x4 rl-lp3.5m-sp lp1m-4x160x8
+uv run python scripts/download_models.py lp12m-6x448x4-c200m lp3.5m-6x256x4 rl-lp3.5m-sp lp1m-4x160x8
 uv run python scripts/download_models.py --group frontier
 ```
 
 ## Frontier Models
 
-All Elo ratings below come from one combined Bradley-Terry fit across 46,400 games on the committed 300-opening book (`stockfish:skill=8 = 2200`, 50 ms per move).
+All Elo ratings below come from one combined Bradley-Terry fit across 48,040 games on the committed 300-opening book (`stockfish:skill=8 = 2200`, 50 ms per move).
 
 | Model ID | Release | Inf (Total) Params | Shape and Sharing | Eff. Depth | Teacher / Pos | 10k Pz | `top_k=3` Pz | Elo (1-pass) | Size |
 |---|---|---:|---|---:|---|---:|---:|---:|---:|
+| **`lp12m-6x448x4-c200m`** | `v0.3.0` | 11.48M (11.60M) | `6L × d=448, 28H`, `0-5*4`, FFN r12 + `Q` + `decay` | 24 | BT4 + SF (40 sh, 240M WSD) | **89.5%** *(90.0% `q.5`)* | **94.9%** *(94.8% raw)* | **2189 ± 37** *(**2346** `k=3`)* | 46.4 MB |
 | **`rl-lp3.5m-sp`** | `v0.2.0` | 3.39M (3.44M) | `6L × d=256, 16H`, `0-5*4`, FFN r4 + PPO | 24 | Outcome PPO (113k games) | 82.2% | 89.8% | **2143 ± 30** | 13.8 MB |
-| `tx-9m-teacher-c2` | `v0.1.0` | 9.40M (9.47M) | `14L × d=256, 16H` | 14 | SF d20+ (400M) | 86.0% | 91.7% | 2121 ± 19 *(2252 `k=3`)* | 37.9 MB |
-| **`lp3.5m-6x256x4`** | `v0.2.0` | 3.39M (3.44M) | `6L × d=256, 16H`, `0-5*4`, FFN r4 | 24 | BT4 + SF (150M) | **83.7%** | **91.0%** | **2101 ± 24** *(**2224** `k=3`)* | 13.8 MB |
+| `tx-9m-teacher-c2` | `v0.1.0` | 9.40M (9.47M) | `14L × d=256, 16H` | 14 | SF d20+ (400M) | 86.0% | 91.7% | 2120 ± 19 *(2248 `k=3`)* | 37.9 MB |
+| **`lp3.5m-6x256x4`** | `v0.2.0` | 3.39M (3.44M) | `6L × d=256, 16H`, `0-5*4`, FFN r4 | 24 | BT4 + SF (150M) | **83.7%** | **91.0%** | **2100 ± 24** *(**2224** `k=3`)* | 13.8 MB |
 | `sz-3.5m` | `v0.1.0` | 3.44M (3.46M) | `10L × d=192, 12H` | 10 | BT4 + SF (150M) | 81.2% | 88.5% | 2001 ± 17 *(2161 `k=3`)* | 13.9 MB |
 | **`rl-lp1m-sp2`** | `v0.2.0` | 0.96M (0.98M) | `4L × d=160, 10H`, `0-3*8`, FFN r4 + PPO | 32 | Outcome PPO (164k games) | 76.5% | 84.7% | **1975 ± 22** | 4.0 MB |
 | `lp-8x4r` | `v0.1.0` | 1.14M (1.15M) | `8L × d=128, 8H`, `0-7*4`, Q/K r4 | 32 | BT4 + SF (150M) | 78.6% | 86.8% | 1948 ± 17 | 4.7 MB |
@@ -40,11 +41,11 @@ The published suite isolates single variables across matched architectures and d
 | Pre- vs. Post-RL | `lp3.5m-6x256x4` vs. `rl-lp3.5m-sp` | Exact SL → outcome PPO pair (+42 Elo combined, 82–89% causal recovery in shared multi-loop weights, Platonic frame preserved `tr(R)/d = 0.998`, elevated false-refutation `t2` margin lift). |
 | Width vs. depth | `lp-8x4r` vs. `sz-2m` | Narrow deep looped (`d=128`, 32L, 1.14M) vs. wider shallow (`d=160`, 8L, 1.89M) at matched ~1945 Elo; 11.6% puzzle disagreement. |
 | Looped relaxation | `lp1m-4x160x8` vs. `lp-8x4r` | Wide `4×160` × 8 loops with FFN LoRA (0.96M) vs. `8×128` × 4 loops with Q/K LoRA (1.14M) at 32 effective layers (the 4-loop net loses less at INT4; the 8-loop net collapses at INT3). |
-| Parameter scale | `lp750-7x4r` through `tx-9m-teacher-c2` | 0.77M to 9.40M inference parameters under the same tokenizer and head design. |
+| Parameter scale | `lp750-7x4r` through `lp12m-6x448x4-c200m` | 0.77M to 11.48M inference parameters under the same tokenizer and head design. |
 
 ## Hosting and Inspection
 
-Primary checkpoint hosting is on GitHub Releases (`v0.1.0` for the initial 11 checkpoints and `v0.2.0` for `rl-lp1m-sp2`, `lp3.5m-6x256x4`, and `rl-lp3.5m-sp` under `https://github.com/cmfunderburk/chess-models-pub/releases`). Each model's exact URL is recorded in `models/manifest.json`. A companion Hugging Face Hub mirror is planned, and `scripts/download_models.py` supports `--source auto|github|huggingface`.
+Primary checkpoint hosting is on GitHub Releases (`v0.1.0` for the initial 11 checkpoints, `v0.2.0` for `rl-lp1m-sp2`, `lp3.5m-6x256x4`, and `rl-lp3.5m-sp`, and `v0.3.0` for `lp12m-6x448x4-c200m` under `https://github.com/cmfunderburk/chess-models-pub/releases`). Each model's exact URL is recorded in `models/manifest.json`. A companion Hugging Face Hub mirror is planned, and `scripts/download_models.py` supports `--source auto|github|huggingface`.
 
 To inspect a downloaded checkpoint in Python:
 

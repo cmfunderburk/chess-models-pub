@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "checkpoint_format": "chess-platform/transformer/1",
-  "release_tag": "v0.2.0",
+  "release_tag": "v0.3.0",
   "github_repo": "cmfunderburk/chess-models-pub",
   "huggingface_repo": "",
   "rating_scale": {
@@ -987,6 +987,93 @@
       },
       "urls": {
         "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.2.0/rl-lp3.5m-sp.pt",
+        "huggingface": null
+      }
+    },
+    {
+      "id": "lp12m-6x448x4-c200m",
+      "file": "lp12m-6x448x4-c200m.pt",
+      "release_tag": "v0.3.0",
+      "group": "frontier",
+      "status": "released",
+      "summary": "11.48M looped Track B flagship (6 blocks x 4 loops = 24L, d=448, 28H, ff=640, d_pol=128, FFN rank-12 LoRA, residual_decay, 4Q logit-val + WDL + Q(s,a), MuonPlus + hflip, 200M WSD stable + 40M warm-branched cooldown on 40 BT4 shards) \u2014 94.87% 10k puzzles (top_k=3+q.15, beating DeepMind 270M at 23.6x fewer params) and 2346 \u00b1 35 Elo (2189 \u00b1 37 single-pass).",
+      "size_bytes": 46423881,
+      "sha256": "b308fb17bebdcf0301c1ce6ba84e75fe34c43324045daf8c9d4121e32f2dcefb",
+      "params_inference": 11480038,
+      "params_total": 11596073,
+      "effective_depth": 24,
+      "arch": {
+        "d_model": 448,
+        "n_layers": 6,
+        "n_loops": 1,
+        "n_prelude": 0,
+        "n_coda": 0,
+        "recall": "none",
+        "loop_emb": true,
+        "schedule": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "relax_norm_bias": true,
+        "relax_rank": 0,
+        "relax_ffn_rank": 12,
+        "n_heads": 28,
+        "d_ff": 640,
+        "d_pol": 128,
+        "value_bins": 64,
+        "value_bin_mode": "logit",
+        "val_queries": 4,
+        "smolgen_dim": 0,
+        "smolgen_compress": 8,
+        "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
+        "use_reply_head": true,
+        "use_wdl_head": true,
+        "use_q_head": true,
+        "residual_decay": true,
+        "dropout": 0.0
+      },
+      "training": {
+        "teacher": "BT4 policytune-332 + Stockfish d20+ (40 shards, 123.3M unique)",
+        "positions_seen": 240000000,
+        "optimizer": "MuonPlus (split+polar+cautious_wd) + CautiousAdamW (WSD)"
+      },
+      "metrics": {
+        "puzzles_10k": 89.53,
+        "puzzles_10k_q_blend_050": 89.97,
+        "puzzles_10k_top_k3": 94.82,
+        "puzzles_10k_top_k3_q_blend_015": 94.87,
+        "elo_single_pass": 2189,
+        "elo_ci95": 37,
+        "elo_single_pass_q_blend_050": 2191,
+        "elo_top_k3": 2346,
+        "elo_top_k3_ci95": 35,
+        "cpu_ms_per_move": 65.9
+      },
+      "urls": {
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.3.0/lp12m-6x448x4-c200m.pt",
         "huggingface": null
       }
     }

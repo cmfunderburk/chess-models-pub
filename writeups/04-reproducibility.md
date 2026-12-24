@@ -111,12 +111,34 @@ uv run python -m chess_platform.train.train_transformer lp3.5m-6x256x4 \
     --opt muon --steps 73242 --bs 2048 --lr 2e-3 --ema-decay 0.9995 \
     --teacher-policy 1.0 --teacher-value 0.5
 
-# 5. Outcome PPO self-play fine-tune (separate critic + detached val_head)
+# 5. 11.48M Track B flagship (6x448 x 4 loops, 200M WSD stable + 40M warm-branched cooldown)
+uv run python -m chess_platform.train.train_transformer lp12m-6x448x4-stable \
+    --data data/datasets/eval-d20-full --labels data/datasets/eval-d20-full-bt4 \
+    --d-model 448 --layers 6 --heads 28 --d-ff 640 --d-pol 128 \
+    --schedule '0-5*4' --relax --relax-rank 0 --relax-ffn-rank 12 --residual-decay \
+    --val-queries 4 --value-bin-mode logit --wdl-head --q-head \
+    --opt muon --muon-split --muon-polar --cautious-wd \
+    --lr 1.5e-3 --bs 2048 --accum 8 --ema-decay 0.9995 \
+    --lr-schedule wsd --decay-frac 0.0 --warmup-frac 0.05 --steps 97656 \
+    --hflip-prob 0.5 --hflip-off-frac 0.0 --save-state \
+    --teacher-policy 1.0 --teacher-value 0.5 \
+    --teacher-disagree-sf 0.5 --teacher-disagree-margin 0.04
+
+uv run python -m chess_platform.train.train_transformer lp12m-6x448x4-c200m \
+    --branch-from data/models/lp12m-6x448x4-stable-state.pt \
+    --data data/datasets/eval-d20-full --labels data/datasets/eval-d20-full-bt4 \
+    --opt muon --muon-split --muon-polar --cautious-wd \
+    --lr 1.5e-3 --bs 2048 --accum 8 --ema-decay 0.9995 \
+    --lr-schedule decay --steps 19531 --save-state \
+    --teacher-policy 1.0 --teacher-value 0.5 \
+    --teacher-disagree-sf 0.5 --teacher-disagree-margin 0.04
+
+# 6. Outcome PPO self-play fine-tune (separate critic + detached val_head)
 uv run python -m chess_platform.train.rl_selfplay rl-lp3.5m-sp \
     --init data/models/lp3.5m-6x256x4.pt --critic separate \
     --val-head-ref-mix 1.0 --games-per-iter 1024
 
-# 6. Stockfish-only training (exact AdamW vs. Muon comparison arm)
+# 7. Stockfish-only training (exact AdamW vs. Muon comparison arm)
 uv run python -m chess_platform.train.train_transformer tx-1m-deep-8h-muon \
     --data data/datasets/eval-d20-full --preset 1m-deep --heads 8 \
     --opt muon --steps 48828 --bs 2048 --lr 2e-3 --ema-decay 0.9995

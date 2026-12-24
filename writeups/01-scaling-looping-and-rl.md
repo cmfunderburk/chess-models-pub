@@ -108,4 +108,18 @@ Before launching our 11.5M looped flagship (`lp12m-6x448x4`), two controlled 50M
 3. **`MuonPlus` (`t1-s1-muon`):** Split QKV/`w12` orthogonalization + 5-step Polar Express + Cautious Weight Decay runs faster while adding +0.60% raw single-pass puzzles (`p = 0.040`, +2.28% on `2200+`).
 4. **Exact castling-free horizontal mirroring (`t1-s2-hflip`):** Cut out-of-distribution `children-d13` blunders by **−21%** (`1.4% → 1.1%`, regret `0.0161 → 0.0146`), halved puzzle horizontal-mirror KL (`0.012 → 0.006`), and lifted `2200+` puzzles by +2.38%.
 
-Stacking all four into `lp12m-6x448x4` (`11.48M` inference params, WSD schedule with warm-optimizer branching) is currently underway, followed by tactical-mixed PPO and shallow GPU-batched PUCT Expert Iteration.
+### Track B Milestone: `lp12m-6x448x4-c200m` (11.48M, 200M + 40M WSD)
+
+Stacking all four upgrades into `lp12m-6x448x4` (`11.48M` inference params, `6×448×4`, `28H`, `ff=640`, `d_pol=128`, `ffn-r12`, `residual_decay`, 4-query logit-warped value + WDL + `Q(s, a)`, trained on 40 exact-`fp16` BT4 shards = `123.3M` unique positions for a `200M` stable WSD trunk with `hflip=0.5`, then a `40M` warm-branched cosine cooldown with `hflip` off) clears the 10k-puzzle Track B target cleanly while closing most of the Arena Elo gap in pure supervised learning:
+
+| Model | Inf Params | Mode | 10k Puzzles (`2200+`) | `d13` Regret (`blund`) | Global Elo (`48.0k` fit) |
+|---|---:|---|---:|---:|---:|
+| **`lp12m-6x448x4-c200m`** | **11.48M** | **1-pass (`q=0`)** | **89.53%** (`54.1%`) | **0.0110** (`0.7%`) | **2189 ± 37** |
+| **`lp12m-6x448x4-c200m`** | **11.48M** | **1-pass (`q_blend=0.50`)** | **89.97%** (`54.9%`) | 0.0110 (`0.7%`) | **2191 ± 37** |
+| **`lp12m-6x448x4-c200m`** | **11.48M** | **`top_k=3 + q_blend=0.15`** | **94.87%** (`72.7%`) *(94.82% raw)* | **0.0085** (`0.3%`) | **2346 ± 35** |
+| *ref:* DeepMind `searchless-270m` | 270.7M | all legal (~30×) | 94.22% | — | 2402 ± 28 |
+| *ref:* Lc0 BT4 (`policytune-332`) | 184M | single-pass | 94.07% | — | 2403 ± 25 |
+
+- **Surpasses DeepMind 270M and BT4 on 10k puzzles at 16–23.6× fewer parameters:** `lp12m-6x448x4-c200m` reaches **94.87% ± 0.43%** under `top_k=3 + q_blend=0.15` (`94.82%` pure `top_k=3`), beating both DeepMind `searchless-270m` (`94.22%`, all legal moves) and our own `184M` BT4 teacher single-pass (`94.07%`). Single-pass `q_blend=0.50` reaches **89.97% ± 0.59%** and breaks through the `2200+` SNR ceiling seen at 3.4M (`54.1% → 54.9%`).
+- **Move quality and lookahead leverage:** Single-pass `children-d13` regret drops to **0.0110** (`0.7%` blunders — already lower than `3.5M` `top_k=3`), and `top_k=3` cuts regret to **0.0084–0.0085** (`0.3%` blunders; `0.2%` at `top_k=5`). In the 2,240-game `book-300` ladder (`48,040` games combined), `top_k=3 + q_blend=0.15` jumps **+157 Elo** over single-pass (`2189 → 2346 ± 35`), beating `9.4M tx-9m (k=3)` by **+98 Elo**, scoring `68%` against `stockfish:skill=8`, and taking **`44%`** head-to-head against DeepMind `270M` (`39%` against single-pass BT4).
+- **Zero-overfitting headroom and next levers:** Single-pass `q_blend=0.50` improved head-to-head scores against strong tactical opponents (`20%` vs `16%` against `DM-270M`, `29%` vs `22%` against `lp12m k=3`) while finishing flat globally (`2191` vs `2189`), matching the `d13` finding that unguarded `q=0.50` trades slight quiet-move noise for tactical sharpness. Closing the remaining ~56 Elo gap to `DM-270M` and `BT4` in real games is queued next via optional `200M → 350M` WSD trunk extension (still improving with zero overfitting: `train_pol 1.373` vs `val_t_pol 1.318`), tactical-mixed PPO, and shallow GPU-batched PUCT Expert Iteration.
