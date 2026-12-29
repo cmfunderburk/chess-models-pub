@@ -71,7 +71,12 @@ class TransformerBot(BaseEngine):
         gate: float = 0.0,
         beta: float = 0.0,
         nodes: int = 0,
-        c_puct: float = 1.5,
+        c_puct: float = 1.75,
+        policy_temp: float = 1.4,
+        fpu_reduction: float = 0.05,
+        batch_leaves: int = 0,
+        puct_time: float = 0.0,
+        compile_net: bool = False,
         int8_cpu: bool = False,
         name: str | None = None,
     ):
@@ -85,6 +90,10 @@ class TransformerBot(BaseEngine):
             raise ValueError(f"gate must be >= 0, got {gate}")
         if nodes < 0:
             raise ValueError(f"nodes must be >= 0, got {nodes}")
+        if batch_leaves < 0:
+            raise ValueError(f"batch_leaves must be >= 0, got {batch_leaves}")
+        if puct_time < 0.0:
+            raise ValueError(f"puct_time must be >= 0, got {puct_time}")
         self.device = pick_device(device)
         self.model, self.meta = load_checkpoint(Path(checkpoint), self.device)
         self.params = count_params(self.model, inference_only=True)
@@ -94,6 +103,11 @@ class TransformerBot(BaseEngine):
             self.model = accelerate_cpu_int8(self.model)
         if q_blend != 0.0 and not self.model.cfg.use_q_head:
             raise ValueError(f"q_blend={q_blend} requested but checkpoint has use_q_head=False")
+        self.exec_model = (
+            torch.compile(self.model, mode="reduce-overhead")
+            if compile_net and self.device.type == "cuda"
+            else self.model
+        )
         self.top_k = top_k
         self.loops = loops
         self.q_blend = q_blend
@@ -102,11 +116,18 @@ class TransformerBot(BaseEngine):
         self.beta = beta
         self.nodes = nodes
         self.c_puct = c_puct
+        self.policy_temp = policy_temp
+        self.fpu_reduction = fpu_reduction
+        self.batch_leaves = batch_leaves
+        self.puct_time = puct_time
+        self.compile_net = compile_net and self.device.type == "cuda"
         self.int8_cpu = int8_cpu and self.device.type == "cpu"
         self.use_bf16 = bf16 and self.device.type == "cuda"
         label = self.meta.get("name", Path(checkpoint).stem)
         tags = []
-        if nodes > 1:
+        if puct_time > 0.0:
+            tags.append(f"puct={puct_time:g}s")
+        elif nodes > 1:
             tags.append(f"nodes={nodes}")
         elif top_k > 1:
             tags.append(f"top_k={top_k}")
@@ -178,20 +199,29 @@ class TransformerBot(BaseEngine):
         return moves, pol_logits[0, indices], float(val[0])
 
     def choose(self, board: chess.Board, limits: Limits) -> chess.Move:
-        if self.nodes > 1:
+        if self.nodes > 1 or self.puct_time > 0.0:
             from .puct import batched_puct_search
 
+            bl = (
+                self.batch_leaves
+                if self.batch_leaves > 0
+                else (4 if self.puct_time > 0.0 else 1)
+            )
             res = batched_puct_search(
                 [board],
-                self.model,
+                self.exec_model,
                 self.device,
-                nodes=self.nodes,
+                nodes=self.nodes if self.nodes > 1 else 0,
                 c_puct=self.c_puct,
+                fpu_reduction=self.fpu_reduction,
+                policy_temp=self.policy_temp,
                 q_blend=self.q_blend,
                 q_top_k=self.q_top_k,
                 loops=self.loops,
                 bf16=self.use_bf16,
-                batch_leaves_per_tree=min(4, max(1, self.nodes // 4)),
+                batch_leaves_per_tree=bl,
+                time_limit_s=self.puct_time if self.puct_time > 0.0 else None,
+                pad_batch=bl if self.compile_net else 0,
             )[0]
             return res.best_move
 

@@ -991,14 +991,14 @@
       }
     },
     {
-      "id": "lp12m-6x448x4-c200m",
-      "file": "lp12m-6x448x4-c200m.pt",
+      "id": "lp12m-6x448x4-c500m",
+      "file": "lp12m-6x448x4-c500m.pt",
       "release_tag": "v0.3.0",
       "group": "frontier",
       "status": "released",
-      "summary": "11.48M looped Track B flagship (6 blocks x 4 loops = 24L, d=448, 28H, ff=640, d_pol=128, FFN rank-12 LoRA, residual_decay, 4Q logit-val + WDL + Q(s,a), MuonPlus + hflip, 200M WSD stable + 40M warm-branched cooldown on 40 BT4 shards) \u2014 94.87% 10k puzzles (top_k=3+q.15, beating DeepMind 270M at 23.6x fewer params) and 2346 \u00b1 35 Elo (2189 \u00b1 37 single-pass).",
+      "summary": "11.48M looped Track B flagship (6 blocks x 4 loops = 24L, d=448, 28H, ff=640, d_pol=128, FFN rank-12 LoRA, residual_decay, 4Q logit-val + WDL + Q(s,a), MuonPlus + hflip, 500M WSD stable + 40M warm-branched cooldown on 40 BT4 shards) \u2014 95.23% 10k puzzles (top_k=3+q.15, +1.01% over DeepMind 270M at 23.6x fewer params; 90.40% / 91.08% q.5 single-pass) and 2378 \u00b1 31 Elo (2216 \u00b1 33 single-pass).",
       "size_bytes": 46423881,
-      "sha256": "b308fb17bebdcf0301c1ce6ba84e75fe34c43324045daf8c9d4121e32f2dcefb",
+      "sha256": "ef2bb763e9c1788ac24bd2c8c153a73c667b2143a63b098a7e281719cf41284c",
       "params_inference": 11480038,
       "params_total": 11596073,
       "effective_depth": 24,
@@ -1057,23 +1057,23 @@
       },
       "training": {
         "teacher": "BT4 policytune-332 + Stockfish d20+ (40 shards, 123.3M unique)",
-        "positions_seen": 240000000,
+        "positions_seen": 540000000,
         "optimizer": "MuonPlus (split+polar+cautious_wd) + CautiousAdamW (WSD)"
       },
       "metrics": {
-        "puzzles_10k": 89.53,
-        "puzzles_10k_q_blend_050": 89.97,
-        "puzzles_10k_top_k3": 94.82,
-        "puzzles_10k_top_k3_q_blend_015": 94.87,
-        "elo_single_pass": 2189,
-        "elo_ci95": 37,
-        "elo_single_pass_q_blend_050": 2191,
-        "elo_top_k3": 2346,
-        "elo_top_k3_ci95": 35,
+        "puzzles_10k": 90.4,
+        "puzzles_10k_q_blend_050": 91.08,
+        "puzzles_10k_top_k3": 95.17,
+        "puzzles_10k_top_k3_q_blend_015": 95.23,
+        "elo_single_pass": 2216,
+        "elo_ci95": 33,
+        "elo_single_pass_q_blend_050": 2213,
+        "elo_top_k3": 2378,
+        "elo_top_k3_ci95": 31,
         "cpu_ms_per_move": 65.9
       },
       "urls": {
-        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.3.0/lp12m-6x448x4-c200m.pt",
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.3.0/lp12m-6x448x4-c500m.pt",
         "huggingface": null
       }
     }

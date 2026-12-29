@@ -81,6 +81,11 @@ def make_engine(spec: str) -> Engine:
                 "beta",
                 "nodes",
                 "c_puct",
+                "policy_temp",
+                "fpu",
+                "batch_leaves",
+                "puct_time",
+                "compile",
                 "int8_cpu",
             },
         )
@@ -100,11 +105,32 @@ def make_engine(spec: str) -> Engine:
             gate=float(params.get("gate", 0.0)),
             beta=float(params.get("beta", 0.0)),
             nodes=int(params.get("nodes", 0)),
-            c_puct=float(params.get("c_puct", 1.5)),
+            c_puct=float(params.get("c_puct", 1.75)),
+            policy_temp=float(params.get("policy_temp", 1.4)),
+            fpu_reduction=float(params.get("fpu", 0.05)),
+            batch_leaves=int(params.get("batch_leaves", 0)),
+            puct_time=float(params.get("puct_time", 0.0)),
+            compile_net=params.get("compile", "0") not in {"0", "false", "no"},
             int8_cpu=params.get("int8_cpu", "0") not in {"0", "false", "no"},
         )
     if name == "lc0":
-        _check_keys(spec, params, {"path", "device", "top_k", "history"})
+        _check_keys(
+            spec,
+            params,
+            {
+                "path",
+                "device",
+                "top_k",
+                "history",
+                "nodes",
+                "c_puct",
+                "policy_temp",
+                "fpu",
+                "batch_leaves",
+                "puct_time",
+                "compile",
+            },
+        )
         if "path" not in params:
             raise ValueError(f"{spec!r}: lc0 engines need path=... (an extracted .npz)")
         from .lc0_bot import Lc0Bot
@@ -114,6 +140,13 @@ def make_engine(spec: str) -> Engine:
             device=params.get("device", "auto"),
             top_k=int(params.get("top_k", 0)),
             history=params.get("history", "1") not in {"0", "false", "no"},
+            nodes=int(params.get("nodes", 0)),
+            c_puct=float(params.get("c_puct", 1.75)),
+            policy_temp=float(params.get("policy_temp", 1.4)),
+            fpu_reduction=float(params.get("fpu", 0.05)),
+            batch_leaves=int(params.get("batch_leaves", 0)),
+            puct_time=float(params.get("puct_time", 0.0)),
+            compile_net=params.get("compile", "0") not in {"0", "false", "no"},
         )
     if name == HUMAN:
         raise ValueError("'human' is a player, not an engine; check is_human() first")

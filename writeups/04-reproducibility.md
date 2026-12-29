@@ -111,7 +111,7 @@ uv run python -m chess_platform.train.train_transformer lp3.5m-6x256x4 \
     --opt muon --steps 73242 --bs 2048 --lr 2e-3 --ema-decay 0.9995 \
     --teacher-policy 1.0 --teacher-value 0.5
 
-# 5. 11.48M Track B flagship (6x448 x 4 loops, 200M WSD stable + 40M warm-branched cooldown)
+# 5. 11.48M Track B flagship (6x448 x 4 loops, 500M WSD stable trunk + 40M warm-branched cooldown)
 uv run python -m chess_platform.train.train_transformer lp12m-6x448x4-stable \
     --data data/datasets/eval-d20-full --labels data/datasets/eval-d20-full-bt4 \
     --d-model 448 --layers 6 --heads 28 --d-ff 640 --d-pol 128 \
@@ -124,12 +124,34 @@ uv run python -m chess_platform.train.train_transformer lp12m-6x448x4-stable \
     --teacher-policy 1.0 --teacher-value 0.5 \
     --teacher-disagree-sf 0.5 --teacher-disagree-margin 0.04
 
-uv run python -m chess_platform.train.train_transformer lp12m-6x448x4-c200m \
+# Optional warm-branched trunk extensions (+150M -> 350M, then +150M -> 500M)
+uv run python -m chess_platform.train.train_transformer lp12m-6x448x4-stable350m \
     --branch-from data/models/lp12m-6x448x4-stable-state.pt \
     --data data/datasets/eval-d20-full --labels data/datasets/eval-d20-full-bt4 \
     --opt muon --muon-split --muon-polar --cautious-wd \
     --lr 1.5e-3 --bs 2048 --accum 8 --ema-decay 0.9995 \
-    --lr-schedule decay --steps 19531 --save-state \
+    --lr-schedule wsd --decay-frac 0.0 --warmup-frac 0.0 --steps 73242 \
+    --hflip-prob 0.5 --hflip-off-frac 0.0 --save-state --seed 1 \
+    --teacher-policy 1.0 --teacher-value 0.5 \
+    --teacher-disagree-sf 0.5 --teacher-disagree-margin 0.04
+
+uv run python -m chess_platform.train.train_transformer lp12m-6x448x4-stable500m \
+    --branch-from data/models/lp12m-6x448x4-stable350m-state.pt \
+    --data data/datasets/eval-d20-full --labels data/datasets/eval-d20-full-bt4 \
+    --opt muon --muon-split --muon-polar --cautious-wd \
+    --lr 1.5e-3 --bs 2048 --accum 8 --ema-decay 0.9995 \
+    --lr-schedule wsd --decay-frac 0.0 --warmup-frac 0.0 --steps 73242 \
+    --hflip-prob 0.5 --hflip-off-frac 0.0 --save-state --seed 2 \
+    --teacher-policy 1.0 --teacher-value 0.5 \
+    --teacher-disagree-sf 0.5 --teacher-disagree-margin 0.04
+
+# 40M warm-branched cosine cooldown (hflip off) -> lp12m-6x448x4-c500m.pt
+uv run python -m chess_platform.train.train_transformer lp12m-6x448x4-c500m \
+    --branch-from data/models/lp12m-6x448x4-stable500m-state.pt \
+    --data data/datasets/eval-d20-full --labels data/datasets/eval-d20-full-bt4 \
+    --opt muon --muon-split --muon-polar --cautious-wd \
+    --lr 1.5e-3 --bs 2048 --accum 8 --ema-decay 0.9995 \
+    --lr-schedule decay --steps 19531 --save-state --seed 12 \
     --teacher-policy 1.0 --teacher-value 0.5 \
     --teacher-disagree-sf 0.5 --teacher-disagree-margin 0.04
 

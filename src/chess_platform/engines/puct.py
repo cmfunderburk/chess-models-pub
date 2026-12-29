@@ -16,6 +16,8 @@ enabled to resolve endgame win-probability plateaus), with exact terminal adjudi
 from __future__ import annotations
 
 import math
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import chess
@@ -198,72 +200,59 @@ def _build_node(
     )
 
 
-def batched_puct_search(
+EvalBatchFn = Callable[
+    [list[chess.Board]],
+    list[tuple[list[chess.Move], np.ndarray, np.ndarray, float]],
+]
+
+
+def batched_puct_search_fn(
     boards: list[chess.Board],
-    model: ChessTransformer,
-    device: torch.device,
+    eval_fn: EvalBatchFn,
     *,
     nodes: int = 16,
     c_puct: float = 1.5,
     fpu_reduction: float = 0.10,
-    q_blend: float = 0.0,
-    q_top_k: int = 0,
-    warped_val: bool = True,
     policy_temp: float = 1.0,
     visit_temp: float = 1.0,
     dirichlet_alpha: float = 0.0,
     dirichlet_eps: float = 0.0,
-    loops: int | None = None,
-    bf16: bool = True,
     batch_leaves_per_tree: int = 1,
+    time_limit_s: float | None = None,
+    keep_history: bool = False,
     rng: np.random.Generator | None = None,
 ) -> list[PuctResult]:
-    """Run shallow PUCT across `boards` in batched GPU passes.
+    """Generic GPU-batched PUCT search using any batched `(moves, move_idx, logits, val)` evaluator.
 
-    `nodes` is the total number of NN evaluations per tree (1 root eval + `nodes - 1`
-    simulations). Terminal child moves are resolved immediately without an NN call.
+    `nodes` caps total NN evaluations per tree (1 root + `nodes - 1` simulations).
+    When `time_limit_s` is set (`> 0`), simulations stop once wall-clock time reaches
+    `time_limit_s` (still respecting `nodes` as an upper cap when `nodes > 0`).
     """
-    if nodes < 1:
-        raise ValueError(f"nodes must be >= 1, got {nodes}")
+    if time_limit_s is None and nodes < 1:
+        raise ValueError(f"nodes must be >= 1 when time_limit_s is None, got {nodes}")
+    if time_limit_s is not None and time_limit_s <= 0.0:
+        raise ValueError(f"time_limit_s must be > 0, got {time_limit_s}")
     if batch_leaves_per_tree < 1:
         raise ValueError(f"batch_leaves_per_tree must be >= 1, got {batch_leaves_per_tree}")
     if not boards:
         return []
 
-    model.eval()
-    use_q = q_blend != 0.0 and model.cfg.use_q_head
+    t_start = time.perf_counter()
+    deadline = (t_start + time_limit_s) if time_limit_s is not None else None
     local_rng = rng if rng is not None else np.random.default_rng(0)
 
     # 1. Expand all roots in one batched forward pass
     work_boards = [b.copy(stack=True) for b in boards]
-    r_b: list[np.ndarray] = []
-    r_f: list[int] = []
-    for b in work_boards:
-        pb, pf = pack_board(b)
-        r_b.append(np.frombuffer(pb, dtype=np.uint8).copy())
-        r_f.append(pf)
-
-    pol_all, val_all, q_all = _eval_packed_batch(
-        model,
-        r_b,
-        r_f,
-        device,
-        loops=loops,
-        bf16=bf16,
-        with_q=use_q,
-        warped_val=warped_val,
-    )
+    root_evals = eval_fn(work_boards)
 
     roots: list[_Node] = []
-    for i, b in enumerate(work_boards):
-        node = _build_node(
-            b,
-            pol_all[i],
-            float(val_all[i]),
-            q_all[i] if q_all is not None else None,
-            q_blend=q_blend,
-            q_top_k=q_top_k,
-            policy_temp=policy_temp,
+    for moves, move_idx, logits, val in root_evals:
+        priors = _softmax_legal(logits, temp=policy_temp)
+        node = _Node(
+            moves=moves,
+            move_idx=np.asarray(move_idx, dtype=np.int64),
+            priors=priors,
+            root_val=float(val),
         )
         if dirichlet_eps > 0.0 and dirichlet_alpha > 0.0 and len(node.moves) > 1:
             noise = local_rng.dirichlet(np.full(len(node.moves), dirichlet_alpha))
@@ -273,15 +262,15 @@ def batched_puct_search(
             node.priors /= float(node.priors.sum())
         roots.append(node)
 
-    # 2. Run (nodes - 1) simulations per tree in batched rounds
-    sims_remaining = [max(0, nodes - 1) if len(r.moves) > 1 else 0 for r in roots]
+    # 2. Run simulations in batched waves
+    sim_cap = (nodes - 1) if nodes > 0 else 10**9
+    sims_remaining = [max(0, sim_cap) if len(r.moves) > 1 else 0 for r in roots]
 
     while any(s > 0 for s in sims_remaining):
-        # Collect pending leaves across all active trees
+        if deadline is not None and time.perf_counter() >= deadline:
+            break
         pending_paths: list[list[tuple[_Node, int]]] = []
         pending_boards: list[chess.Board] = []
-        pending_packed_b: list[np.ndarray] = []
-        pending_packed_f: list[int] = []
         vl_paths: list[list[tuple[_Node, int]]] = []
 
         for ti, root in enumerate(roots):
@@ -296,6 +285,7 @@ def batched_puct_search(
                 path: list[tuple[_Node, int]] = []
                 pushes = 0
                 terminal_resolved = False
+                collided = False
 
                 while True:
                     slot = node.select_slot(c_puct, fpu_reduction)
@@ -306,7 +296,6 @@ def batched_puct_search(
 
                     tv = node.term_val[slot]
                     if not np.isnan(tv):
-                        # Terminal move: `tv` is mover-POV at `node`, so leaf POV is 1 - tv
                         _backup(path, 1.0 - float(tv))
                         terminal_resolved = True
                         break
@@ -316,7 +305,6 @@ def batched_puct_search(
                         node = child
                         continue
 
-                    # Check terminal outcome once on first touch
                     out = rules.outcome(b)
                     if out is not None:
                         mover = not b.turn
@@ -329,18 +317,15 @@ def batched_puct_search(
                         terminal_resolved = True
                         break
 
-                    # Unexpanded live leaf
                     edge_key = (id(node), slot)
                     if edge_key in seen_edges:
-                        # Duplicate leaf within same virtual-loss micro-batch: skip
-                        terminal_resolved = True
+                        # Duplicate leaf within same virtual-loss wave: stop collecting this
+                        # wave without burning simulation budget so queued leaves evaluate first.
+                        collided = True
                         break
                     seen_edges.add(edge_key)
-                    pb, pf = pack_board(b)
                     pending_paths.append(path)
-                    pending_boards.append(b.copy(stack=False))
-                    pending_packed_b.append(np.frombuffer(pb, dtype=np.uint8).copy())
-                    pending_packed_f.append(pf)
+                    pending_boards.append(b.copy(stack=8 if keep_history else False))
                     if k_waves > 1:
                         _apply_virtual_loss(path)
                         vl_paths.append(path)
@@ -349,6 +334,8 @@ def batched_puct_search(
                 for _ in range(pushes):
                     b.pop()
 
+                if collided:
+                    break
                 sims_remaining[ti] -= 1
                 if terminal_resolved and sims_remaining[ti] <= 0:
                     break
@@ -358,29 +345,19 @@ def batched_puct_search(
                 _revert_virtual_loss(pth)
 
         if pending_paths:
-            l_pol, l_val, l_q = _eval_packed_batch(
-                model,
-                pending_packed_b,
-                pending_packed_f,
-                device,
-                loops=loops,
-                bf16=bf16,
-                with_q=use_q,
-                warped_val=warped_val,
-            )
-            for j, path in enumerate(pending_paths):
+            leaf_evals = eval_fn(pending_boards)
+            for path, (moves, move_idx, logits, val) in zip(
+                pending_paths, leaf_evals, strict=True
+            ):
                 parent, slot = path[-1]
-                child_node = _build_node(
-                    pending_boards[j],
-                    l_pol[j],
-                    float(l_val[j]),
-                    l_q[j] if l_q is not None else None,
-                    q_blend=q_blend,
-                    q_top_k=q_top_k,
-                    policy_temp=policy_temp,
+                child_node = _Node(
+                    moves=moves,
+                    move_idx=np.asarray(move_idx, dtype=np.int64),
+                    priors=_softmax_legal(logits, temp=policy_temp),
+                    root_val=float(val),
                 )
                 parent.children[slot] = child_node
-                _backup(path, float(l_val[j]))
+                _backup(path, float(val))
 
     # 3. Package results
     results: list[PuctResult] = []
@@ -391,14 +368,12 @@ def batched_puct_search(
             (root.w / np.maximum(visits, 1)).astype(np.float32),
             np.float32(root.root_val),
         )
-        # Immediate proven checkmate at root overrides any visit tie
         proven_mates = np.flatnonzero(root.term_val >= 0.999)
         if len(proven_mates) > 0:
             best_slot = int(proven_mates[0])
             target = np.zeros(len(root.moves), dtype=np.float32)
             target[best_slot] = 1.0
         elif int(visits.sum()) > 0:
-            # Prefer highest visits, break ties by Q then prior
             order_keys = (
                 visits.astype(np.float64) * 1e6
                 + q_vals.astype(np.float64) * 1e3
@@ -430,3 +405,84 @@ def batched_puct_search(
             )
         )
     return results
+
+
+def batched_puct_search(
+    boards: list[chess.Board],
+    model: ChessTransformer,
+    device: torch.device,
+    *,
+    nodes: int = 16,
+    c_puct: float = 1.5,
+    fpu_reduction: float = 0.10,
+    q_blend: float = 0.0,
+    q_top_k: int = 0,
+    warped_val: bool = True,
+    policy_temp: float = 1.0,
+    visit_temp: float = 1.0,
+    dirichlet_alpha: float = 0.0,
+    dirichlet_eps: float = 0.0,
+    loops: int | None = None,
+    bf16: bool = True,
+    batch_leaves_per_tree: int = 1,
+    time_limit_s: float | None = None,
+    pad_batch: int = 0,
+    rng: np.random.Generator | None = None,
+) -> list[PuctResult]:
+    """Run shallow PUCT across `boards` in batched GPU passes.
+
+    `nodes` is the total number of NN evaluations per tree (1 root eval + `nodes - 1`
+    simulations). Terminal child moves are resolved immediately without an NN call.
+    """
+    model.eval()
+    raw_model = getattr(model, "_orig_mod", model)
+    use_q = q_blend != 0.0 and raw_model.cfg.use_q_head
+
+    def _eval_fn(
+        batch_boards: list[chess.Board],
+    ) -> list[tuple[list[chess.Move], np.ndarray, np.ndarray, float]]:
+        n_real = len(batch_boards)
+        pb_list: list[np.ndarray] = []
+        pf_list: list[int] = []
+        for b in batch_boards:
+            pb, pf = pack_board(b)
+            pb_list.append(np.frombuffer(pb, dtype=np.uint8).copy())
+            pf_list.append(pf)
+        if pad_batch > 1 and 1 < n_real < pad_batch:
+            for _ in range(pad_batch - n_real):
+                pb_list.append(pb_list[-1])
+                pf_list.append(pf_list[-1])
+        pol_all, val_all, q_all = _eval_packed_batch(
+            model,
+            pb_list,
+            pf_list,
+            device,
+            loops=loops,
+            bf16=bf16,
+            with_q=use_q,
+            warped_val=warped_val,
+        )
+        out = []
+        for i in range(n_real):
+            moves, idx = legal_moves_encoded(batch_boards[i])
+            logits = pol_all[i, idx]
+            if q_all is not None and q_blend != 0.0:
+                logits = blend_q_logits(logits, q_all[i, idx], q_blend, q_top_k)
+            out.append((moves, idx, logits, float(val_all[i])))
+        return out
+
+    return batched_puct_search_fn(
+        boards,
+        _eval_fn,
+        nodes=nodes,
+        c_puct=c_puct,
+        fpu_reduction=fpu_reduction,
+        policy_temp=policy_temp,
+        visit_temp=visit_temp,
+        dirichlet_alpha=dirichlet_alpha,
+        dirichlet_eps=dirichlet_eps,
+        batch_leaves_per_tree=batch_leaves_per_tree,
+        time_limit_s=time_limit_s,
+        keep_history=False,
+        rng=rng,
+    )
