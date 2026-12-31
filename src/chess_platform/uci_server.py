@@ -3,11 +3,13 @@
 Works directly with CuteChess, En Croissant, BanksiaGUI, Arena, and lichess-bot:
 
     uv run chess-uci --model lp-8x4r --device cpu
-    uv run chess-uci --model data/models/lp-8x4r.pt --top-k 3
+    uv run chess-uci --model data/models/lp-8x4r.pt --top-k 3 --avoid-repetition
 
 Supported UCI options (`setoption name <Name> value <Value>`):
-    TopK     int   0 = pure single-pass policy; >1 = 1-ply value rerank of top-K moves
-    Loops    int   0 = checkpoint default; >0 = override recurrent loop count
+    TopK             int     0 = pure single-pass policy; >1 = 1-ply value rerank of top-K moves
+    Loops            int     0 = checkpoint default; >0 = override recurrent loop count
+    QBlend           number  weight of the Q head in the policy (only offered by nets with one)
+    AvoidRepetition  bool    don't repeat positions when winning; needs `position ... moves ...`
 """
 
 from __future__ import annotations
@@ -42,6 +44,8 @@ class UciServer:
         device: str = "auto",
         top_k: int = 0,
         loops: int | None = None,
+        q_blend: float = 0.0,
+        avoid_repetition: bool = False,
         bf16: bool = True,
         out: TextIO | None = None,
     ) -> None:
@@ -56,6 +60,8 @@ class UciServer:
             device=self.device,
             top_k=self.top_k,
             loops=self.loops,
+            q_blend=q_blend,
+            avoid_repetition=avoid_repetition,
             bf16=self.bf16,
         )
         self.board = chess.Board()
@@ -107,6 +113,10 @@ class UciServer:
             val = int(opt_val)
             self.loops = None if val <= 0 else val
             self.bot.loops = self.loops
+        elif opt_name == "qblend" and self.bot.model.cfg.use_q_head:
+            self.bot.q_blend = float(opt_val)
+        elif opt_name == "avoidrepetition":
+            self.bot.avoid_repetition = opt_val.lower() == "true"
 
     def _handle_go(self) -> None:
         if self.board.is_game_over():
@@ -140,6 +150,10 @@ class UciServer:
             self._send("id author Chris Funderburk")
             self._send(f"option name TopK type spin default {self.top_k} min 0 max 32")
             self._send(f"option name Loops type spin default {self.loops or 0} min 0 max 16")
+            if self.bot.model.cfg.use_q_head:
+                self._send(f"option name QBlend type string default {self.bot.q_blend:g}")
+            avoid = str(self.bot.avoid_repetition).lower()
+            self._send(f"option name AvoidRepetition type check default {avoid}")
             self._send("uciok")
         elif cmd == "isready":
             self._send("readyok")
@@ -189,6 +203,17 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional override for recurrent loop count",
     )
+    parser.add_argument(
+        "--q-blend",
+        type=float,
+        default=0.0,
+        help="Weight of the Q head in the policy, for nets that have one (e.g. 0.15)",
+    )
+    parser.add_argument(
+        "--avoid-repetition",
+        action="store_true",
+        help="Don't repeat positions when winning (the net alone cannot see the game's history)",
+    )
     parser.add_argument("--no-bf16", action="store_true", help="Disable CUDA bf16 autocast")
     args = parser.parse_args(argv)
 
@@ -197,6 +222,8 @@ def main(argv: list[str] | None = None) -> int:
         device=args.device,
         top_k=args.top_k,
         loops=args.loops,
+        q_blend=args.q_blend,
+        avoid_repetition=args.avoid_repetition,
         bf16=not args.no_bf16,
     )
     server.run()

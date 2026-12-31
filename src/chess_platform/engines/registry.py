@@ -12,7 +12,8 @@ A spec is `name[:key=value,key=value,...]`:
     uci:path=/path/to/engine  any UCI binary; other keys are set as UCI options
     transformer:path=...      single-pass Policy+Value transformer (`path=` accepts a file
                               path or a model ID in `data/models/`, e.g. `lp-8x4r`);
-                              optional `top_k=N,loops=N,device=cpu|cuda|auto,bf16=0|1`
+                              optional `top_k=N,loops=N,device=cpu|cuda|auto,bf16=0|1`,
+                              `avoid_repetition=1` (don't repeat positions when winning)
     lc0:path=....npz          searchless Lc0 attention net (BT4); optional
                               `top_k=N,history=0|1,device=...`
 
@@ -87,6 +88,7 @@ def make_engine(spec: str) -> Engine:
                 "puct_time",
                 "compile",
                 "int8_cpu",
+                "avoid_repetition",
             },
         )
         raw_path = params.get("path") or params.get("model")
@@ -112,6 +114,7 @@ def make_engine(spec: str) -> Engine:
             puct_time=float(params.get("puct_time", 0.0)),
             compile_net=params.get("compile", "0") not in {"0", "false", "no"},
             int8_cpu=params.get("int8_cpu", "0") not in {"0", "false", "no"},
+            avoid_repetition=params.get("avoid_repetition", "0") not in {"0", "false", "no"},
         )
     if name == "lc0":
         _check_keys(
