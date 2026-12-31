@@ -1,6 +1,6 @@
 # Model Zoo and Checkpoint Catalog
 
-All 15 published checkpoints (`v0.1.0`, `v0.2.0`, and `v0.3.0`) are plain PyTorch state dicts (`format: "chess-platform/transformer/1"`) loaded with `weights_only=True`. Exact architectures, byte sizes, per-checkpoint release URLs, and SHA-256 digests live in [models/manifest.json](models/manifest.json).
+All 15 published checkpoints (`v0.1.0`, `v0.2.0`, and `v0.3.0`) are plain PyTorch state dicts (`format: "chess-platform/transformer/1"`) loaded with `weights_only=True`. `lp12m-6x448x4-c500m-int6` is a 16th file: the same network as `lp12m-6x448x4-c500m` with its weights packed into 6 bits (`format: "quant_v1"`), loaded the same way. Sizes are in decimal megabytes (1 MB = 1,000,000 bytes). Exact architectures, byte sizes, per-checkpoint release URLs, and SHA-256 digests live in [models/manifest.json](models/manifest.json).
 
 Download checkpoints and verify checksums with:
 
@@ -17,6 +17,7 @@ All Elo ratings below come from one combined Bradley-Terry fit across 60,692 gam
 | Model ID | Release | Inf (Total) Params | Shape and Sharing | Eff. Depth | Teacher / Pos | 10k Pz | `top_k=3` Pz | Elo (1-pass) | Size |
 |---|---|---:|---|---:|---|---:|---:|---:|---:|
 | **`lp12m-6x448x4-c500m`** | `v0.3.0` | 11.48M (11.60M) | `6L × d=448, 28H`, `0-5*4`, FFN r12 + `Q` + `decay` | 24 | BT4 + SF (40 sh, 540M WSD) | **90.4%** *(91.1% `q.5`)* | **95.2%** *(95.2% raw)* | **2216 ± 33** *(**2378** `k=3`)* | 46.4 MB |
+| **`lp12m-6x448x4-c500m-int6`** | `v0.3.0` | 11.48M | The net above, rounded to 6 bits | 24 | — | **90.4%** *(91.1% `q.5`)* | **95.2%** | level with the net above *(+2, −20 to +23, `k=3`, 600 games)* | **9.1 MB** |
 | **`rl-lp3.5m-sp`** | `v0.2.0` | 3.39M (3.44M) | `6L × d=256, 16H`, `0-5*4`, FFN r4 + PPO | 24 | Outcome PPO (113k games) | 82.2% | 89.8% | **2148 ± 30** | 13.8 MB |
 | `tx-9m-teacher-c2` | `v0.1.0` | 9.40M (9.47M) | `14L × d=256, 16H` | 14 | SF d20+ (400M) | 86.0% | 91.7% | 2127 ± 17 *(2258 `k=3`)* | 37.9 MB |
 | **`lp3.5m-6x256x4`** | `v0.2.0` | 3.39M (3.44M) | `6L × d=256, 16H`, `0-5*4`, FFN r4 | 24 | BT4 + SF (150M) | **83.7%** | **91.0%** | **2105 ± 23** *(**2224** `k=3`)* | 13.8 MB |
@@ -45,7 +46,7 @@ The published suite isolates single variables across matched architectures and d
 
 ## Hosting and Inspection
 
-Primary checkpoint hosting is on GitHub Releases (`v0.1.0` for the initial 11 checkpoints, `v0.2.0` for `rl-lp1m-sp2`, `lp3.5m-6x256x4`, and `rl-lp3.5m-sp`, and `v0.3.0` for `lp12m-6x448x4-c500m` under `https://github.com/cmfunderburk/chess-models-pub/releases`). Each model's exact URL is recorded in `models/manifest.json`. A companion Hugging Face Hub mirror is planned, and `scripts/download_models.py` supports `--source auto|github|huggingface`.
+Primary checkpoint hosting is on GitHub Releases (`v0.1.0` for the initial 11 checkpoints, `v0.2.0` for `rl-lp1m-sp2`, `lp3.5m-6x256x4`, and `rl-lp3.5m-sp`, and `v0.3.0` for `lp12m-6x448x4-c500m` and its 6-bit copy under `https://github.com/cmfunderburk/chess-models-pub/releases`). Each model's exact URL is recorded in `models/manifest.json`. A companion Hugging Face Hub mirror is planned, and `scripts/download_models.py` supports `--source auto|github|huggingface`.
 
 To inspect a downloaded checkpoint in Python:
 

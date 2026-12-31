@@ -42,8 +42,8 @@ def _load_manifest() -> dict:
 
 
 def _print_list(manifest: dict) -> None:
-    print(f"{'ID':20s} {'Group':16s} {'Inf Params':>10s} {'Size':>7s} {'10k Pz':>7s} {'Elo':>6s}")
-    print("-" * 74)
+    print(f"{'ID':24s} {'Group':16s} {'Inf Params':>10s} {'Size':>7s} {'10k Pz':>7s} {'Elo':>6s}")
+    print("-" * 78)
     for m in manifest["models"]:
         pz = m["metrics"].get("puzzles_10k")
         elo = m["metrics"].get("elo_single_pass")
@@ -51,7 +51,7 @@ def _print_list(manifest: dict) -> None:
         elo_s = str(elo) if elo is not None else "—"
         size_mb = m["size_bytes"] / 1e6
         print(
-            f"{m['id']:20s} {m['group']:16s} {m['params_inference']:>10,d} "
+            f"{m['id']:24s} {m['group']:16s} {m['params_inference']:>10,d} "
             f"{size_mb:>5.1f}MB {pz_s:>7s} {elo_s:>6s}"
         )
 
@@ -123,40 +123,40 @@ def main(argv: list[str] | None = None) -> int:
         if dst.exists() and not args.force:
             actual = _sha256(dst)
             if actual == expected:
-                print(f"[ok]   {entry['id']:20s} already verified at {dst}")
+                print(f"[ok]   {entry['id']:24s} already verified at {dst}")
                 continue
-            print(f"[warn] {entry['id']:20s} checksum mismatch at {dst}; re-fetching...")
+            print(f"[warn] {entry['id']:24s} checksum mismatch at {dst}; re-fetching...")
 
         if args.from_dir is not None:
             src = args.from_dir.expanduser().resolve() / entry["file"]
             if not src.exists():
-                print(f"[miss] {entry['id']:20s} not found in {src}", file=sys.stderr)
+                print(f"[miss] {entry['id']:24s} not found in {src}", file=sys.stderr)
                 return 1
             shutil.copy2(src, dst)
         else:
             url = _pick_url(entry, args.source)
             if not url:
                 print(
-                    f"[skip] {entry['id']:20s} has no remote URL in models/manifest.json "
+                    f"[skip] {entry['id']:24s} has no remote URL in models/manifest.json "
                     "yet. Publish a GitHub Release or Hugging Face repo and re-run "
                     "`sync_public.py --github-repo ...` (or pass --from-dir).",
                     file=sys.stderr,
                 )
                 return 1
             tmp = dst.with_suffix(".pt.tmp")
-            print(f"[get]  {entry['id']:20s} <- {url}")
+            print(f"[get]  {entry['id']:24s} <- {url}")
             urllib.request.urlretrieve(url, tmp)
             tmp.replace(dst)
 
         actual = _sha256(dst)
         if actual != expected:
             print(
-                f"[fail] {entry['id']:20s} sha256 mismatch: "
+                f"[fail] {entry['id']:24s} sha256 mismatch: "
                 f"expected {expected[:12]}, got {actual[:12]}",
                 file=sys.stderr,
             )
             return 1
-        print(f"[ok]   {entry['id']:20s} verified ({dst.stat().st_size / 1e6:.2f} MB)")
+        print(f"[ok]   {entry['id']:24s} verified ({dst.stat().st_size / 1e6:.2f} MB)")
 
     return 0
 

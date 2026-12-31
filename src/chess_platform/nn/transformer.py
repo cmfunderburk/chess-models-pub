@@ -28,7 +28,7 @@ Checkpoints are plain `torch.save` dicts (loadable with `weights_only=True`):
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
@@ -114,6 +114,15 @@ class TransformerConfig:
     use_q_head: bool = False  # factored 64x64 + underpromo action-value Q(s, a) head
     residual_decay: bool = False  # learnable per-step per-channel residual decay (init 1.0)
     dropout: float = 0.0
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> TransformerConfig:
+        """Build a config from a checkpoint dict, ignoring unknown disabled flags."""
+        known = {f.name for f in fields(cls)}
+        unknown_active = {k: v for k, v in data.items() if k not in known and v}
+        if unknown_active:
+            raise ValueError(f"Unsupported checkpoint config fields: {unknown_active}")
+        return cls(**{k: v for k, v in data.items() if k in known})
 
     def __post_init__(self) -> None:
         if self.d_model % self.n_heads != 0:
@@ -648,7 +657,7 @@ def load_checkpoint(
         return load_quantized_payload(payload, device)
     if payload.get("format") != FORMAT:
         raise ValueError(f"{path} is not a {FORMAT} checkpoint")
-    cfg = TransformerConfig(**payload["arch"])
+    cfg = TransformerConfig.from_dict(payload["arch"])
     model = ChessTransformer(cfg)
     model.load_state_dict(payload["state_dict"])
     return model.to(device).eval(), payload.get("meta", {})

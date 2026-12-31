@@ -95,7 +95,7 @@ Because every 64-square chess transformer shares exact square-to-square alignmen
 
 ## Outlook
 
-Together, these results close several open loops and point cleanly to the next phase (`v0.3.0`):
-- **Developmental snapshots of `lp12m-6x448x4`:** Saving intermediate checkpoints every 2,000 steps while `lp12m` trains will show when Loops 1–4 specialize, when 3-ply `t3` induction turns on, and whether residual false-refutation penalties shrink with width (`d=448`).
+Together, these results close several open loops and point cleanly to the next phase of interpretability work:
+- **Developmental snapshots of larger looped nets:** Inspecting intermediate checkpoints saved during training can show when Loops 1–4 specialize, when 3-ply `t3` induction turns on, and whether residual false-refutation penalties shrink with width (`d=448` and beyond).
 - **Targeted Cross-Loop Transcoders (M1):** With True vs. False Refutation sets now isolated, sparse FFN transcoders across Visits 1–4 can look directly for the features that separate sound sacrifices from true blunders.
 - **Candidate-conditioned Loops 3–4:** Given `96.4%` Loop-2 top-3 (`98.9%` top-5) recall, fine-tuning `lp3.5m` to branch marked candidate trajectories inside Loops 3–4 will directly test whether resolving residual-stream binding recovers the bulk of `top_k=3` at half the compute without external move generation.

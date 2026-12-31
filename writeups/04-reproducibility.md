@@ -30,13 +30,17 @@ uv run chess-puzzles transformer:model=lp3.5m-6x256x4,device=cpu
 uv run chess-puzzles transformer:model=lp3.5m-6x256x4,top_k=3,device=cpu
 ```
 
-Serve any checkpoint over the Universal Chess Interface (UCI) for CuteChess, En Croissant, BanksiaGUI, or lichess-bot (`TopK` and `Loops` are exposed via `setoption`):
+Serve any checkpoint over the Universal Chess Interface (UCI) for CuteChess, En Croissant, BanksiaGUI, or lichess-bot (`TopK`, `Loops`, `AvoidRepetition`, and, for nets with a Q head, `QBlend` are exposed via `setoption`):
 
 ```sh
 uv run chess-uci --model lp3.5m-6x256x4 --device cpu --top-k 3
 ```
 
-Post-training quantization (`INT6` near-lossless ~0.75 B/param, `INT8`, `INT4`) is implemented in `src/chess_platform/nn/quant.py` and loaded transparently by `load_checkpoint()`.
+Post-training quantization (`INT6` near-lossless ~0.75 B/param, `INT8`, `INT4`) is implemented in `src/chess_platform/nn/quant.py` and loaded transparently by `load_checkpoint()`. The 6-bit release file was made with:
+
+```sh
+uv run python -m chess_platform.nn.quant data/models/lp12m-6x448x4-c500m.pt --bits 6
+```
 
 ## Arena Calibration
 

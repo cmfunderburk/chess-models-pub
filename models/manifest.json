@@ -435,9 +435,9 @@
       "metrics": {
         "puzzles_10k": 85.98,
         "puzzles_10k_top_k3": 91.69,
-        "elo_single_pass": 2121,
-        "elo_ci95": 19,
-        "elo_top_k3": 2252,
+        "elo_single_pass": 2127,
+        "elo_ci95": 17,
+        "elo_top_k3": 2258,
         "cpu_ms_per_move": 19.5
       },
       "urls": {
@@ -898,8 +898,8 @@
       "metrics": {
         "puzzles_10k": 83.71,
         "puzzles_10k_top_k3": 91.01,
-        "elo_single_pass": 2101,
-        "elo_ci95": 24,
+        "elo_single_pass": 2105,
+        "elo_ci95": 23,
         "elo_top_k3": 2224,
         "cpu_ms_per_move": 43.8
       },
@@ -914,7 +914,7 @@
       "release_tag": "v0.2.0",
       "group": "frontier",
       "status": "released",
-      "summary": "3.395M outcome-RL flagship (lp3.5m-6x256x4 + 112.6k pure self-play PPO games, iter 110 best, separate critic & detached val_head) \u2014 2143 Elo single-pass, roughly level with 9.4M tx-9m.",
+      "summary": "3.395M outcome-RL flagship (lp3.5m-6x256x4 + 112.6k pure self-play PPO games, iter 110 best, separate critic & detached val_head) \u2014 2148 Elo single-pass, roughly level with 9.4M tx-9m.",
       "size_bytes": 13748492,
       "sha256": "abb75b0a9e25af2a26c352566779137719dab682521e0c1b1f5e8e0b3ff560f3",
       "params_inference": 3394947,
@@ -981,7 +981,7 @@
       "metrics": {
         "puzzles_10k": 82.15,
         "puzzles_10k_top_k3": 89.82,
-        "elo_single_pass": 2143,
+        "elo_single_pass": 2148,
         "elo_ci95": 30,
         "cpu_ms_per_move": 43.8
       },
@@ -1074,6 +1074,94 @@
       },
       "urls": {
         "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.3.0/lp12m-6x448x4-c500m.pt",
+        "huggingface": null
+      }
+    },
+    {
+      "id": "lp12m-6x448x4-c500m-int6",
+      "file": "lp12m-6x448x4-c500m-int6.pt",
+      "release_tag": "v0.3.0",
+      "group": "frontier",
+      "status": "released",
+      "summary": "lp12m-6x448x4-c500m rounded to 6 bits with no retraining (9.07 MB): 95.20% 10k puzzles (top_k=3+q.15), and level with full precision over 600 games.",
+      "size_bytes": 9066214,
+      "sha256": "da5cf944753b9066734138451f3cbeb1ed96043a1447d0e1b7bd4980ec1f64d5",
+      "params_inference": 11480038,
+      "params_total": 11480038,
+      "effective_depth": 24,
+      "arch": {
+        "d_model": 448,
+        "n_layers": 6,
+        "n_loops": 1,
+        "n_prelude": 0,
+        "n_coda": 0,
+        "recall": "none",
+        "loop_emb": true,
+        "schedule": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "relax_norm_bias": true,
+        "relax_rank": 0,
+        "relax_ffn_rank": 12,
+        "n_heads": 28,
+        "d_ff": 640,
+        "d_pol": 128,
+        "value_bins": 64,
+        "value_bin_mode": "logit",
+        "val_queries": 4,
+        "smolgen_dim": 0,
+        "smolgen_compress": 8,
+        "smolgen_gen": 24,
+        "smolgen_pool": "flatten",
+        "use_reply_head": false,
+        "use_wdl_head": false,
+        "use_q_head": true,
+        "residual_decay": true,
+        "dropout": 0.0
+      },
+      "training": {
+        "teacher": "Same network as lp12m-6x448x4-c500m; no further training",
+        "positions_seen": 540000000,
+        "optimizer": null
+      },
+      "metrics": {
+        "puzzles_10k": 90.44,
+        "puzzles_10k_q_blend_050": 91.13,
+        "puzzles_10k_top_k3_q_blend_015": 95.2,
+        "elo_single_pass": null,
+        "elo_ci95": null,
+        "elo_top_k3_vs_full_precision": 2,
+        "elo_top_k3_vs_full_precision_ci95": [
+          -20,
+          23
+        ],
+        "cpu_ms_per_move": null
+      },
+      "urls": {
+        "github_release": "https://github.com/cmfunderburk/chess-models-pub/releases/download/v0.3.0/lp12m-6x448x4-c500m-int6.pt",
         "huggingface": null
       }
     }

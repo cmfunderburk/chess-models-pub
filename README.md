@@ -2,7 +2,7 @@
 
 > **Authorship & Verification Note:** Coding and write-up drafting were heavily assisted by Claude and Gemini agents under my direction and review. Benchmark numbers and figures come from saved evaluation runs, which are not included in this repository. Much is still open to change as I continue working here.
 
-How compressible is chess in a neural network that evaluates each board in a single forward pass, and what circuits form inside compressed chess models? This repository releases 15 pretrained checkpoints, playable engines, evaluation benchmarks, and mechanistic interpretability studies for a family of compact 64-square Policy+Value transformers ranging from 0.77M to 11.48M parameters. Without tree search, a relaxed weight-tied looped transformer strictly under 1M total parameters (`lp1m-4x160x8`) reaches 1943 Elo (1975 Elo after pure outcome PPO, `rl-lp1m-sp2`), matching an unlooped 1.9M network while quantizing near-losslessly to 6 bits (0.70 MB on disk). Scaling the same relaxed looping design to 3.39M parameters (`lp3.5m-6x256x4`) adds +100 Elo over a parameter-matched unlooped model (`62.3%` head-to-head over 200 games, `z = 4.6`; `2105` single-pass, **`2224` `top_k=3`**, about level with `stockfish:skill=8`), and pure outcome PPO (`rl-lp3.5m-sp`) lifts single-pass play to **`2148 ± 30` Elo**. Scaling further to 11.48M parameters (`lp12m-6x448x4-c500m`, stacking `Q(s, a)`, `residual_decay`, `MuonPlus`, and castling-free horizontal mirroring over a 500M + 40M WSD schedule) reaches **`90.4%` single-pass (`91.1%` with 0-ply `q_blend=0.50`) and `95.2%` with `top_k=3 + q_blend=0.15`** on DeepMind's 10,000-puzzle benchmark — surpassing both DeepMind's 270.7M all-moves model (`94.2%`, 23.6× larger) and 184M Lc0 BT4 single-pass (`94.1%`, 16× larger) — and reaches **`2216 ± 33` Elo single-pass (clearing `stockfish:skill=8`) / `2378 ± 31` Elo with `top_k=3`** across 60,692 book-300 games (within 1σ of DeepMind 270M at `2395 ± 19` and Lc0 BT4 at `2404 ± 18`).
+How compressible is chess in a neural network that evaluates each board in a single forward pass, and what circuits form inside compressed chess models? This repository releases 15 pretrained checkpoints and a 9.1 MB 6-bit copy of the largest, playable engines, evaluation benchmarks, and mechanistic interpretability studies for a family of compact 64-square Policy+Value transformers ranging from 0.77M to 11.48M parameters. Without tree search, a relaxed weight-tied looped transformer strictly under 1M total parameters (`lp1m-4x160x8`) reaches 1943 Elo (1975 Elo after pure outcome PPO, `rl-lp1m-sp2`), matching an unlooped 1.9M network while quantizing near-losslessly to 6 bits (0.74 MB of weights). Scaling the same relaxed looping design to 3.39M parameters (`lp3.5m-6x256x4`) adds +100 Elo over a parameter-matched unlooped model (`62.3%` head-to-head over 200 games, `z = 4.6`; `2105` single-pass, **`2224` `top_k=3`**, about level with `stockfish:skill=8`), and pure outcome PPO (`rl-lp3.5m-sp`) lifts single-pass play to **`2148 ± 30` Elo**. Scaling further to 11.48M parameters (`lp12m-6x448x4-c500m`, stacking `Q(s, a)`, `residual_decay`, `MuonPlus`, and castling-free horizontal mirroring over a 500M + 40M WSD schedule) reaches **`90.4%` single-pass (`91.1%` with 0-ply `q_blend=0.50`) and `95.2%` with `top_k=3 + q_blend=0.15`** on DeepMind's 10,000-puzzle benchmark — surpassing both DeepMind's 270.7M all-moves model (`94.2%`, 23.6× larger) and 184M Lc0 BT4 single-pass (`94.1%`, 16× larger) — and reaches **`2216 ± 33` Elo single-pass (clearing `stockfish:skill=8`) / `2378 ± 31` Elo with `top_k=3`** across 60,692 book-300 games on the combined ladder (within 1σ of DeepMind 270M at `2395 ± 19` and Lc0 BT4 at `2404 ± 18`, though slightly behind both in the 600-game direct matches below). Rounded to 6 bits, the same net is a **9.1 MB file** that still scores `95.2%` and plays level with full precision.
 
 **[Explore the interactive essay](https://cmfunderburk.github.io/chess-models-pub/)** to watch these networks think, one loop at a time.
 
@@ -10,7 +10,7 @@ How compressible is chess in a neural network that evaluates each board in a sin
   <img src="figures/fig01_compression_frontier.png" width="100%" alt="Compression frontier of searchless chess transformers across parameters and bytes">
 </p>
 <p align="center">
-  <sub><strong>Figure 1. Compression frontier of searchless chess transformers.</strong> <strong>(a)</strong> Single-pass Arena Elo against inference parameters across 60,692 book-300 games (<code>stockfish:skill=8 = 2200</code>). Unlooped supervised models follow a clean log-linear trend from 1.0M to 184M Lc0 BT4. Weight-tied looping shifts the frontier upward by ~90–100 Elo across 1M (<code>0.96M</code> <code>lp1m-4x160x8</code> at 1943 Elo; <code>1.14M</code> <code>lp-8x4r</code> at 1948 Elo), 3.4M (<code>lp3.5m-6x256x4</code> at 2105 Elo), and 11.5M (<code>lp12m-6x448x4-c500m</code> at 2216 ± 33 single-pass and 2378 ± 31 with <code>top_k=3</code>), while pure outcome PPO lifts 0.96M to 1975 Elo and 3.39M to 2148 ± 30 Elo (roughly level with 9.4M unlooped <code>tx-9m</code> at 2127 ± 17). <strong>(b)</strong> DeepMind 10k single-pass puzzle accuracy against weight footprint under post-training quantization (FP16 to INT4). Every model stays near-lossless down to INT6 (about 0.75 bytes per parameter; ≤0.6 pp drop), where 1.14M looped <code>lp-8x4r</code> (0.83 MB, 78.8%) outperforms 3.4M unlooped <code>sz-3.5m</code> at INT4 (1.75 MB, 76.8%) in less than half the bytes.</sub>
+  <sub><strong>Figure 1. Compression frontier of searchless chess transformers.</strong> <strong>(a)</strong> Single-pass Arena Elo against inference parameters across 60,692 book-300 games (<code>stockfish:skill=8 = 2200</code>). Unlooped supervised models follow a clean log-linear trend from 1.0M to 184M Lc0 BT4. Weight-tied looping shifts the frontier upward by ~90–100 Elo across 1M (<code>0.96M</code> <code>lp1m-4x160x8</code> at 1943 Elo; <code>1.14M</code> <code>lp-8x4r</code> at 1948 Elo), 3.4M (<code>lp3.5m-6x256x4</code> at 2105 Elo), and 11.5M (<code>lp12m-6x448x4-c500m</code> at 2216 ± 33 single-pass and 2378 ± 31 with <code>top_k=3</code>), while pure outcome PPO lifts 0.96M to 1975 Elo and 3.39M to 2148 ± 30 Elo (roughly level with 9.4M unlooped <code>tx-9m</code> at 2127 ± 17). <strong>(b)</strong> DeepMind 10k single-pass puzzle accuracy against weight footprint under post-training quantization (FP16 to INT4). Every model stays near-lossless down to INT6 (about 0.75 bytes per parameter; ≤0.6 pp drop), where 1.14M looped <code>lp-8x4r</code> (0.87 MB, 78.8%) outperforms 3.4M unlooped <code>sz-3.5m</code> at INT4 (1.83 MB, 76.8%) in less than half the bytes.</sub>
 </p>
 
 ## Relaxed Weight-Tied Looping
@@ -44,6 +44,24 @@ Every flagship model is measured under two readouts: single-pass policy selectio
 | *ref:* Pawn (`d3xvn/pawn`) | 0.94M | — | 74.6% | 80.1% | 1838 ± 26 | — | — |
 | *ref:* Lc0 BT4 (`policytune-332`) | 184M | 15 | 94.1% | — | 2404 ± 18 | 2535 ± 37 | GPU only |
 | *ref:* DeepMind `searchless-270m` | 270.7M | 16 | 94.2% *(all)* | — | 2395 ± 19 *(all)* | — | GPU only |
+
+### The 9.1 MB version
+
+`lp12m-6x448x4-c500m-int6` is the largest net with its weights rounded to 6 bits, with no retraining. It has no tree search. With `top_k=3` it does look one move ahead: it scores the board after each of its top three moves.
+
+| | Size | 10k Puzzles | `top_k=3` Pz |
+|---|---:|---:|---:|
+| Full precision (32-bit) | 46.4 MB | 90.4% | 95.2% |
+| **6-bit** | **9.1 MB** | **90.4%** | **95.2%** |
+| *ref:* DeepMind `searchless-270m` | 270.7M parameters | — | 94.2% *(all moves)* |
+
+In direct games (600 per pair, `top_k=3`, `q_blend=0.15`, `avoid_repetition=1`, 95% ranges from resampling openings), the 6-bit net scored:
+
+- **+2 Elo (−20 to +23)** against full precision
+- **−20 Elo (−41 to +1)** against DeepMind 270M, so it is close but probably slightly behind in games, even though it solves more puzzles
+- **−30 Elo (−52 to −8)** against Lc0 BT4 playing from a single pass
+
+The weights are unpacked to 32 bits when loaded, so the file is a smaller download but does not run faster or use less memory. With `top_k=3` it takes about 0.3 seconds per move on one CPU thread (Ryzen 7 5800X3D).
 
 See [MODELS.md](MODELS.md) for the complete checkpoint catalog, controlled interpretability pairs, SHA-256 checksums, and release hosting details.
 
@@ -80,6 +98,8 @@ Run any model as a standard Universal Chess Interface (UCI) engine in CuteChess,
 ```sh
 uv run chess-uci --model lp1m-4x160x8 --device cpu
 uv run chess-uci --model lp1m-4x160x8 --device cpu --top-k 3
+# the strongest setting: the 9.1 MB net, top three moves, no repeating positions when winning
+uv run chess-uci --model lp12m-6x448x4-c500m-int6 --device cpu --top-k 3 --q-blend 0.15 --avoid-repetition
 uv run --extra ui chess-play --black transformer:model=lp1m-4x160x8,device=cpu
 ```
 

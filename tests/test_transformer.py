@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from chess_platform.engines import Engine, Limits, make_engine
-from chess_platform.engines.transformer_bot import TransformerBot
+from chess_platform.engines.transformer_bot import TransformerBot, _repeating_moves
 from chess_platform.eval.puzzles import Puzzle, evaluate_puzzles
 from chess_platform.nn.moves import (
     N_MOVES,
@@ -23,6 +23,7 @@ from chess_platform.nn.moves import (
     pack_fen,
     unpack_board,
 )
+from chess_platform.nn.quant import save_quantized_checkpoint
 from chess_platform.nn.transformer import (
     ChessTransformer,
     TransformerConfig,
@@ -304,6 +305,111 @@ def test_transformer_bot_registry_and_puzzles(tmp_path: Path):
         make_engine("transformer")
 
 
+class _ScriptedNet:
+    """Replaces `TransformerBot._forward`: fixed root value, move ranking and child values."""
+
+    def __init__(self, board: chess.Board, ranked: list[str], root: float, child: dict[str, float]):
+        self.root_key = pack_board(board)[0].tobytes()
+        self.ranked, self.root = ranked, root
+        self.child = {}  # packed child board -> opponent's value
+        for uci, mover_value in child.items():
+            b = board.copy()
+            b.push_uci(uci)
+            self.child[pack_board(b)[0].tobytes()] = 1.0 - mover_value
+        self.board = board.copy()
+        self.evaluated = 0
+
+    def __call__(self, boards, flags, *, warped_val=False, with_q=False):
+        if len(boards) == 1 and boards[0].tobytes() == self.root_key:
+            pol = np.full((1, N_MOVES), -10.0, dtype=np.float32)
+            for i, uci in enumerate(self.ranked):
+                move = chess.Move.from_uci(uci)
+                pol[0, encode_move(move, self.board.turn == chess.BLACK)] = 5.0 - i
+            return pol, np.array([self.root], dtype=np.float32)
+        self.evaluated += len(boards)
+        vals = [self.child.get(b.tobytes(), 0.9) for b in boards]
+        return np.zeros((len(boards), N_MOVES), np.float32), np.array(vals, np.float32)
+
+
+def _shuffled_rook_ending() -> chess.Board:
+    """White, a rook up, to move; Ra1 and Rb2 both return to earlier positions."""
+    board = chess.Board("6k1/8/8/8/8/8/8/1R4K1 w - - 0 1")
+    for uci in ("b1a1", "g8f8", "a1b1", "f8g8", "b1b2", "g8f8", "b2a2", "f8g8"):
+        board.push_uci(uci)
+    return board
+
+
+def test_transformer_bot_avoid_repetition(tmp_path: Path):
+    ckpt = tmp_path / "tiny_tx.pt"
+    cfg = TransformerConfig(d_model=32, n_layers=2, n_heads=2, d_ff=48, d_pol=16)
+    save_checkpoint(ChessTransformer(cfg).eval(), ckpt, name="tiny_tx")
+    board = _shuffled_rook_ending()
+    before = (board.fen(), len(board.move_stack))
+
+    def play(opts, ranked, root, child=None, b=board):
+        bot = make_engine(f"transformer:path={ckpt},device=cpu{opts}")
+        bot._forward = net = _ScriptedNet(b, ranked, root, child or {})
+        return bot.choose(b, Limits()).uci(), net.evaluated
+
+    ranked = ["a2a1", "a2b2", "a2a7", "a2c2", "a2a3"]  # the first two repeat
+    on = ",avoid_repetition=1"
+
+    # Single pass: skips repeats only when clearly better, and only when asked
+    assert play("", ranked, 0.95) == ("a2a1", 0)
+    assert play(on, ranked, 0.95) == ("a2a7", 0)
+    assert play(on, ranked, 0.40) == ("a2a1", 0)
+
+    # The rule needs the game's history: the same position without its stack has no repeats
+    assert play(on, ranked, 0.95, b=board.copy(stack=False)) == ("a2a1", 0)
+
+    # top_k: repeats score 0.5 and free their slots, so three other moves are still compared
+    won = {"a2a1": 0.99, "a2b2": 0.99, "a2a7": 0.80, "a2c2": 0.90, "a2a3": 0.70}
+    assert play(",top_k=3", ranked, 0.95, won) == ("a2a1", 3)
+    assert play(on + ",top_k=3", ranked, 0.95, won) == ("a2c2", 3)
+    # ...and a repeat is still played when everything else is worse than a draw
+    lost = {"a2a7": 0.2, "a2c2": 0.3, "a2a3": 0.1}
+    assert play(on + ",top_k=3", ranked, 0.95, lost) == ("a2a1", 3)
+    # The margin gate must not wave a repeating move through
+    assert play(on + ",top_k=3,gate=0.5", ranked, 0.95, won) == ("a2c2", 3)
+
+    assert (board.fen(), len(board.move_stack)) == before
+    assert "avoid repetition" in make_engine(f"transformer:path={ckpt},device=cpu{on}").name
+    with pytest.raises(ValueError, match="PUCT"):
+        make_engine(f"transformer:path={ckpt},device=cpu,nodes=16{on}")
+
+
+def test_repeating_moves_match_brute_force():
+    """When ahead, letting the opponent complete a third repetition counts as repeating too."""
+    rng = np.random.default_rng(0)
+    only_when_ahead = 0
+    for _ in range(30):
+        # The king can triangulate, so it can return to a position by a different route
+        board = chess.Board("6k1/8/8/8/8/8/7P/R5K1 w - - 0 1")
+        shuttle = {chess.G8, chess.F8, chess.G7, chess.A1, chess.B1}
+        for _ in range(24):
+            moves = list(board.legal_moves)
+            before = (board.fen(), len(board.move_stack))
+            level = _repeating_moves(board, moves, ahead=False)
+            ahead = _repeating_moves(board, moves, ahead=True)
+            assert (board.fen(), len(board.move_stack)) == before
+            for i, mv in enumerate(moves):
+                board.push(mv)
+                own, gives = board.is_repetition(2), False
+                for reply in list(board.legal_moves):
+                    board.push(reply)
+                    gives |= board.is_repetition(3)
+                    board.pop()
+                board.pop()
+                assert level[i] == own, mv
+                assert ahead[i] == (own or gives), mv
+                only_when_ahead += gives and not own
+            short = [m for m in moves if {m.from_square, m.to_square} <= shuttle] or moves
+            board.push(short[rng.integers(len(short))])
+            if board.is_repetition(3) or board.is_game_over():
+                break
+    assert only_when_ahead > 10
+
+
 def test_train_transformer_smoke(tmp_path: Path):
     # Create a tiny synthetic dataset of 32 copies of 4 real positions and verify training runs
     base_rows = [
@@ -443,6 +549,38 @@ def test_prelude_core_coda_recall(tmp_path: Path):
 
     with pytest.raises(ValueError, match="recall"):
         TransformerConfig(recall="bogus")
+
+
+def test_checkpoint_ignores_unknown_disabled_config_fields(tmp_path: Path):
+    """Checkpoints with unknown disabled flags load; active unknown flags fail loudly."""
+    cfg = TransformerConfig(d_model=32, n_layers=2, n_heads=2, d_ff=48, d_pol=16)
+    model = ChessTransformer(cfg).eval()
+    ckpt = tmp_path / "fwd.pt"
+    save_checkpoint(model, ckpt)
+
+    payload = torch.load(ckpt, weights_only=True)
+    payload["arch"]["future_experiment_flag"] = False
+    payload["arch"]["future_experiment_dim"] = 0
+    torch.save(payload, ckpt)
+    loaded, _ = load_checkpoint(ckpt)
+    assert loaded.cfg == cfg
+
+    payload["arch"]["future_experiment_flag"] = True
+    torch.save(payload, ckpt)
+    with pytest.raises(ValueError, match="Unsupported checkpoint config fields"):
+        load_checkpoint(ckpt)
+
+    q_ckpt = save_quantized_checkpoint(model, tmp_path / "fwd-int6.pt", bits=6)
+    q_payload = torch.load(q_ckpt, weights_only=True)
+    q_payload["config"]["future_experiment_flag"] = False
+    torch.save(q_payload, q_ckpt)
+    q_loaded, _ = load_checkpoint(q_ckpt)
+    assert q_loaded.cfg.d_model == cfg.d_model
+
+    q_payload["config"]["future_experiment_flag"] = True
+    torch.save(q_payload, q_ckpt)
+    with pytest.raises(ValueError, match="Unsupported checkpoint config fields"):
+        load_checkpoint(q_ckpt)
 
 
 def test_block_schedule(tmp_path: Path):

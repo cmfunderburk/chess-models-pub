@@ -229,7 +229,7 @@ def load_quantized_payload(
     device: str | torch.device = "cpu",
 ) -> tuple[ChessTransformer, dict[str, Any]]:
     """Reconstruct a `ChessTransformer` from a `quant_v1` payload."""
-    cfg = TransformerConfig(**payload["config"])
+    cfg = TransformerConfig.from_dict(payload["config"])
     model = ChessTransformer(cfg)
     sd: dict[str, torch.Tensor] = {}
     for name, entry in payload["q_tensors"].items():
@@ -294,12 +294,12 @@ def main(argv: list[str] | None = None) -> int:
         val1 = float(q_model.expected_value(v1).item())
     lp0, lp1 = p0[0, idx], p1[0, idx]
     top1_agree = int(lp0.argmax().item()) == int(lp1.argmax().item())
-    src_mb = args.src.stat().st_size / (1024 * 1024)
-    dst_mb = out.stat().st_size / (1024 * 1024)
+    src_mb = args.src.stat().st_size / 1e6
+    dst_mb = out.stat().st_size / 1e6
     n_inf = count_params(model, inference_only=True)
     print(
         f"packed {args.src.name} -> {out.name}: {src_mb:.2f} MB -> {dst_mb:.2f} MB "
-        f"({src_mb / max(dst_mb, 1e-6):.1f}x, {dst_mb * 1024 * 1024 / max(n_inf, 1):.2f} B/param, "
+        f"({src_mb / max(dst_mb, 1e-6):.1f}x, {dst_mb * 1e6 / max(n_inf, 1):.2f} B/param, "
         f"INT{args.bits}-g{args.group_size}) | "
         f"start-pos top1_agree={top1_agree} max|d_logit|={(lp0 - lp1).abs().max().item():.3f} "
         f"|dv|={abs(val0 - val1):.4f}"
